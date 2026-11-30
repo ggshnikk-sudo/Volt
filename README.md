@@ -385,16 +385,17 @@ PS> git -C ..\demo.git log --oneline --decorate --all
 ### Живая проверка: GitHub → Volt без внешнего `git`
 
 Отдельно проверяется новый путь `volt git fetch`: Volt сам запрашивает GitHub REST,
-читает streaming tar.gz и собирает родной коммит. Реальный вывод после релиза `v0.1.1`:
+читает streaming tar.gz и собирает родной коммит. Реальный вывод после релиза `v0.1.2`
+с уже инициализированным пустым репозиторием:
 
 ```text
-PS> volt git fetch https://github.com/ggshnikk-sudo/Volt volt-v011-live
-Imported 1 commit(s) from Git a7b8f8f95fd734958d4ecea726b11764f00194bb into a new Volt repository at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-v011-live.
+PS> volt init ./; volt git fetch https://github.com/ggshnikk-sudo/Volt ./
+Imported 1 commit(s) from Git 9f2e0e28b267546c83fd05fc131d4a7a77f80d31 into a new Volt repository at ./.
 Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
 GitHub fetch is snapshot-only: the Volt commit has no Git parents.
-PS> cd volt-v011-live; volt status; volt log
+PS> volt status; volt log
 Working tree clean.
-a9d5534d5356bbaa  1796039721  KDFX Modes  feat: fetch GitHub commits into native Volt snapshots
+572f1f9c0b7ad7f5  1796040872  KDFX Modes  fix: fetch GitHub snapshots into an initialized empty repo
 ```
 
 Исходный Git SHA хранится в `git_sha_map`, а рабочее дерево сразу чистое —
@@ -424,10 +425,10 @@ a9d5534d5356bbaa  1796039721  KDFX Modes  feat: fetch GitHub commits into native
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
 Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
-[v0.1.1](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.1) содержит
-`volt-setup.exe` (4.8 МиБ, SHA256 `357b93dc99d043993abd3b4fb074dac545397035c327b75ffbf66a1dba1d98d9`),
-`volt_0.1.1-1_amd64.deb` (3.1 МиБ) и `Volt-x86_64.AppImage` (4.2 МиБ).
-Все три задания сборки и публикация релиза зелёные; предыдущий v0.1.0 остаётся доступным
+[v0.1.2](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.2) содержит
+`volt-setup.exe` (4.8 МиБ, SHA256 `aa4e57a8c924034f977e4e8fde340f1bb25b47b9b63a64a0e125465d3d63ee09`),
+`volt_0.1.2-1_amd64.deb` (3.1 МиБ) и `Volt-x86_64.AppImage` (4.2 МиБ).
+Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
 Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
