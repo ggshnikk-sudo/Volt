@@ -83,8 +83,8 @@ pub fn capture(path: &Path) -> Result<FileMeta> {
 fn platform_fields(metadata: &Metadata) -> (u32, Option<i64>, Option<i64>, i64) {
     use std::os::unix::fs::MetadataExt;
 
-    let seconds = i64::try_from(metadata.mtime()).unwrap_or(i64::MAX);
-    let nanos = i64::from(metadata.mtime_nsec());
+    let seconds = metadata.mtime();
+    let nanos = metadata.mtime_nsec();
     let mtime_ns = seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
     (
         metadata.mode(),
