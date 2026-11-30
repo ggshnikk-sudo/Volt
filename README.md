@@ -46,7 +46,7 @@ volt --help
 ### Debian / Ubuntu
 
 ```bash
-sudo apt install ./volt_0.1.0_amd64.deb
+sudo apt install ./volt_0.1.0*_amd64.deb
 volt --version
 ```
 
@@ -377,7 +377,10 @@ PS> git -C ..\demo.git log --oneline --decorate --all
   - `volt_*.deb` — Debian/Ubuntu-пакет через `cargo-deb`;
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
-Артефакты прикрепляются к GitHub Release с авто-notes.
+Артефакты прикрепляются к GitHub Release с авто-notes. Проверенный выпуск
+[v0.1.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.0) содержит
+`volt-setup.exe` (4.8 МиБ), `volt_0.1.0-1_amd64.deb` (3.1 МиБ) и
+`Volt-x86_64.AppImage` (4.2 МиБ); оба CI-прохода и сборка релиза зелёные.
 
 Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
 экспортируются через `volt git export`, а для публикации используется обычный
