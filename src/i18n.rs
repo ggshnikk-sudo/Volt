@@ -113,6 +113,7 @@ pub enum Key {
     MetadataSkipped,
     NotARepo,
     AlreadyExists,
+    DestinationNotEmpty,
     OutsideRepo,
     UnsupportedKind,
     Config,
@@ -143,6 +144,7 @@ pub enum Key {
     Pipeline,
     HintInit,
     HintExists,
+    HintDestinationNotEmpty,
     HintUnsupported,
     HintConfig,
     HintDelta,
@@ -457,6 +459,8 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::Ru, Key::NotARepo) => "не репозиторий Volt (.volt не найден, поиск от {path})",
         (Locale::En, Key::AlreadyExists) => "a Volt repository already exists at {path}",
         (Locale::Ru, Key::AlreadyExists) => "репозиторий Volt уже существует: {path}",
+        (Locale::En, Key::DestinationNotEmpty) => "destination {path} is not empty",
+        (Locale::Ru, Key::DestinationNotEmpty) => "каталог назначения не пуст: {path}",
         (Locale::En, Key::OutsideRepo) => "path {path} is outside the repository worktree",
         (Locale::Ru, Key::OutsideRepo) => "путь {path} вне рабочего дерева репозитория",
         (Locale::En, Key::UnsupportedKind) => {
@@ -554,6 +558,12 @@ fn template(locale: Locale, key: Key) -> &'static str {
         }
         (Locale::Ru, Key::HintExists) => {
             "Используйте существующий репозиторий или выберите другой путь."
+        }
+        (Locale::En, Key::HintDestinationNotEmpty) => {
+            "Choose an empty directory, or remove unrelated files before importing."
+        }
+        (Locale::Ru, Key::HintDestinationNotEmpty) => {
+            "Выберите пустую директорию или удалите посторонние файлы перед импортом."
         }
         (Locale::En, Key::HintUnsupported) => {
             "Only regular files, directories and symlinks are supported in v1."
@@ -689,6 +699,11 @@ pub fn format_error(error: &Error, locale: Locale) -> String {
             Key::AlreadyExists,
             &Vars::new().set("path", path.display()),
         ),
+        Error::DestinationNotEmpty(path) => t(
+            locale,
+            Key::DestinationNotEmpty,
+            &Vars::new().set("path", path.display()),
+        ),
         Error::OutsideRepo(path) => t(
             locale,
             Key::OutsideRepo,
@@ -758,6 +773,7 @@ pub fn format_hint(error: &Error, locale: Locale) -> Option<String> {
     let key = match error {
         Error::NotARepo(_) => Key::HintInit,
         Error::AlreadyExists(_) => Key::HintExists,
+        Error::DestinationNotEmpty(_) => Key::HintDestinationNotEmpty,
         Error::UnsupportedKind(_) => Key::HintUnsupported,
         Error::Config(_) => Key::HintConfig,
         Error::Delta(_) => Key::HintDelta,

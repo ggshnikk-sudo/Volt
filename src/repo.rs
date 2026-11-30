@@ -1919,6 +1919,33 @@ impl Repo {
         Ok(summary)
     }
 
+    /// Open an empty initialized repository for import, or create a new one.
+    /// Existing repositories are accepted only when they have no commits, no
+    /// staged entries and no worktree files besides `.volt`.
+    fn git_fetch_repo(destination: &Path) -> Result<Self> {
+        let volt_dir = destination.join(layout::VOLT_DIR);
+        if volt_dir.exists() {
+            let repo = Self::discover(destination)?;
+            if !repo.db.list_refs("")?.is_empty() || !repo.list_entries()?.is_empty() {
+                return Err(Error::AlreadyExists(volt_dir));
+            }
+            for item in WalkDir::new(destination).min_depth(1).max_depth(1) {
+                let item = item.map_err(|error| Error::Walk(error.to_string()))?;
+                if item.file_name().to_string_lossy() == layout::VOLT_DIR {
+                    continue;
+                }
+                return Err(Error::DestinationNotEmpty(destination.to_path_buf()));
+            }
+            return Ok(repo);
+        }
+        if destination.exists()
+            && (!destination.is_dir() || fs::read_dir(destination)?.next().is_some())
+        {
+            return Err(Error::DestinationNotEmpty(destination.to_path_buf()));
+        }
+        Self::init(destination)
+    }
+
     /// Fetch one commit snapshot from GitHub and convert it into a native Volt
     /// repository. This is intentionally snapshot-only: GitHub archives do not
     /// carry Git history, so the imported commit has no parents. The original
@@ -1930,9 +1957,7 @@ impl Repo {
         branch: Option<&str>,
         token: Option<&str>,
     ) -> Result<GitImportSummary> {
-        if destination.exists() {
-            return Err(Error::AlreadyExists(destination.to_path_buf()));
-        }
+        let mut repo = Self::git_fetch_repo(destination)?;
         let target = git_remote::parse(source)?
             .ok_or_else(|| Error::Git(format!("not a GitHub repository URL: {source}")))?;
         let remote = git_remote::resolve(&target, reference, token)?;
@@ -1954,7 +1979,6 @@ impl Repo {
             }
         };
 
-        let mut repo = Repo::init(destination)?;
         repo.config.metadata.track_uid_gid = false;
         repo.config.metadata.track_mtime = false;
         repo.config.metadata.track_xattrs = false;

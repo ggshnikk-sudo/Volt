@@ -8,6 +8,9 @@ pub enum Error {
     #[error("a Volt repository already exists at {0}")]
     AlreadyExists(PathBuf),
 
+    #[error("destination {0} is not empty")]
+    DestinationNotEmpty(PathBuf),
+
     #[error("path {0} is outside the repository worktree")]
     OutsideRepo(PathBuf),
 
@@ -113,6 +116,9 @@ impl Error {
         match self {
             Self::NotARepo(_) => Some("Run `volt init <path>` first."),
             Self::AlreadyExists(_) => Some("Use the existing repository or choose another path."),
+            Self::DestinationNotEmpty(_) => {
+                Some("Choose an empty directory, or remove unrelated files before importing.")
+            }
             Self::UnsupportedKind(_) => {
                 Some("Only regular files, directories and symlinks are supported in v1.")
             }

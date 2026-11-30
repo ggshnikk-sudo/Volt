@@ -219,8 +219,10 @@ volt log
 `volt git import <локальный путь>` импортирует всю историю предков. `volt git fetch`
 и `volt git import <GitHub URL>` читают REST API и streaming tar.gz с codeload,
 поэтому создают **один snapshot-коммит** без истории: архив GitHub не содержит
-родительских коммитов. Токен передаётся только через переменную окружения; в argv
-и `.volt/config.toml` он не попадает.
+родительских коммитов. Назначением может быть новый пустой каталог или уже
+созданный `volt init <path>` репозиторий без коммитов и файлов в worktree;
+репозиторий с историей и непустая папка не перезаписываются. Токен передаётся
+только через переменную окружения; в argv и `.volt/config.toml` он не попадает.
 
 ```powershell
 # Публичный репозиторий: последний коммит ветки по умолчанию
@@ -380,6 +382,24 @@ PS> git -C ..\demo.git log --oneline --decorate --all
 - bundle укладывается в 1.2 МиБ и проходит верификацию;
 - повторный Git-экспорт даёт стандартный bare Git, который принимает внешний `git fsck`.
 
+### Живая проверка: GitHub → Volt без внешнего `git`
+
+Отдельно проверяется новый путь `volt git fetch`: Volt сам запрашивает GitHub REST,
+читает streaming tar.gz и собирает родной коммит. Реальный вывод после релиза `v0.1.1`:
+
+```text
+PS> volt git fetch https://github.com/ggshnikk-sudo/Volt volt-v011-live
+Imported 1 commit(s) from Git a7b8f8f95fd734958d4ecea726b11764f00194bb into a new Volt repository at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-v011-live.
+Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
+GitHub fetch is snapshot-only: the Volt commit has no Git parents.
+PS> cd volt-v011-live; volt status; volt log
+Working tree clean.
+a9d5534d5356bbaa  1796039721  KDFX Modes  feat: fetch GitHub commits into native Volt snapshots
+```
+
+Исходный Git SHA хранится в `git_sha_map`, а рабочее дерево сразу чистое —
+`status` не показывает расхождений между snapshot и локальными метаданными.
+
 ---
 
 ## Как устроено
@@ -403,10 +423,12 @@ PS> git -C ..\demo.git log --oneline --decorate --all
   - `volt_*.deb` — Debian/Ubuntu-пакет через `cargo-deb`;
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
-Артефакты прикрепляются к GitHub Release с авто-notes. Проверенный выпуск
-[v0.1.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.0) содержит
-`volt-setup.exe` (4.8 МиБ), `volt_0.1.0-1_amd64.deb` (3.1 МиБ) и
-`Volt-x86_64.AppImage` (4.2 МиБ); оба CI-прохода и сборка релиза зелёные.
+Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
+[v0.1.1](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.1) содержит
+`volt-setup.exe` (4.8 МиБ, SHA256 `357b93dc99d043993abd3b4fb074dac545397035c327b75ffbf66a1dba1d98d9`),
+`volt_0.1.1-1_amd64.deb` (3.1 МиБ) и `Volt-x86_64.AppImage` (4.2 МиБ).
+Все три задания сборки и публикация релиза зелёные; предыдущий v0.1.0 остаётся доступным
+в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
 Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
 экспортируются через `volt git export`, а для публикации используется обычный
