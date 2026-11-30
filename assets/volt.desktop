@@ -6,6 +6,6 @@ Comment=Version control for very large data with SQL metadata
 Exec=volt %F
 Icon=volt
 Terminal=true
-Categories=Development;VCS;
+Categories=Development;RevisionControl;
 Keywords=git;vcs;backup;chunking;deduplication;
 StartupNotify=false

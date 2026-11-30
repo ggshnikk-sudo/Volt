@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 [package.metadata.deb]
 maintainer = "Volt contributors <volt@localhost>"
 copyright = "2026, Volt contributors"
-license = "MIT OR Apache-2.0"
+license-file = "LICENSE-MIT"
 extended-description = """\
 Volt is a version control system for very large data. It stores content in \
 content-defined chunks, keeps metadata in SQLite and streams bundles and \
