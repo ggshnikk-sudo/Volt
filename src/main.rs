@@ -1135,8 +1135,25 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 reference,
                 branch,
             } => {
-                let summary =
-                    Repo::git_import(&source, &destination, &reference, branch.as_deref(), None)?;
+                let remote = volt::git_remote::parse(&source)?.is_some();
+                let summary = if remote {
+                    let wanted = (reference != "HEAD").then_some(reference.as_str());
+                    Repo::git_fetch(
+                        &source,
+                        &destination,
+                        wanted,
+                        branch.as_deref(),
+                        bundle_token("VOLT_BUNDLE_TOKEN")?.as_deref(),
+                    )?
+                } else {
+                    Repo::git_import(
+                        Path::new(&source),
+                        &destination,
+                        &reference,
+                        branch.as_deref(),
+                        None,
+                    )?
+                };
                 if env_locale.is_none() {
                     let config_path = destination.join(".volt/config.toml");
                     if let Ok(text) = fs::read_to_string(&config_path) {
@@ -1147,6 +1164,35 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 }
                 print_git_import(*locale, &summary, &destination);
                 println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                if remote {
+                    println!("{}", i18n::t(*locale, Key::GitRemoteSnapshot, &Vars::new()));
+                }
+            }
+            GitAction::Fetch {
+                source,
+                destination,
+                reference,
+                branch,
+                token_env,
+            } => {
+                let summary = Repo::git_fetch(
+                    &source,
+                    &destination,
+                    reference.as_deref(),
+                    branch.as_deref(),
+                    bundle_token(&token_env)?.as_deref(),
+                )?;
+                if env_locale.is_none() {
+                    let config_path = destination.join(".volt/config.toml");
+                    if let Ok(text) = fs::read_to_string(&config_path) {
+                        if let Ok(config) = Config::parse(&text) {
+                            *locale = config.locale;
+                        }
+                    }
+                }
+                print_git_import(*locale, &summary, &destination);
+                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                println!("{}", i18n::t(*locale, Key::GitRemoteSnapshot, &Vars::new()));
             }
         },
     }

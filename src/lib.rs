@@ -4,6 +4,7 @@ pub mod config;
 pub mod delta;
 pub mod error;
 pub mod git;
+pub mod git_remote;
 pub mod hash;
 pub mod history;
 pub mod i18n;

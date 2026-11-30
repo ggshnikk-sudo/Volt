@@ -6,6 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use crossbeam_channel::{bounded, Receiver};
+use flate2::read::GzDecoder;
+use tar::Archive;
 use walkdir::WalkDir;
 
 use crate::chunking;
@@ -13,6 +15,7 @@ use crate::config::{Config, CONFIG_FILE, FORMAT_VERSION};
 use crate::delta;
 use crate::error::{Error, Result};
 use crate::git::{GitRepo, Ident, Sha, TreeEntry};
+use crate::git_remote;
 use crate::hash::{self, FileIdBuilder, Hash};
 use crate::history::{self, Change};
 use crate::i18n::Locale;
@@ -1913,6 +1916,171 @@ impl Repo {
             summary.commits += 1;
         }
         repo.set_head_ref(&format!("refs/heads/{branch}"))?;
+        Ok(summary)
+    }
+
+    /// Fetch one commit snapshot from GitHub and convert it into a native Volt
+    /// repository. This is intentionally snapshot-only: GitHub archives do not
+    /// carry Git history, so the imported commit has no parents. The original
+    /// SHA is kept in `git_sha_map`, never in the Volt commit ID.
+    pub fn git_fetch(
+        source: &str,
+        destination: &Path,
+        reference: Option<&str>,
+        branch: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<GitImportSummary> {
+        if destination.exists() {
+            return Err(Error::AlreadyExists(destination.to_path_buf()));
+        }
+        let target = git_remote::parse(source)?
+            .ok_or_else(|| Error::Git(format!("not a GitHub repository URL: {source}")))?;
+        let remote = git_remote::resolve(&target, reference, token)?;
+        let git_sha = crate::git::from_hex(&remote.sha)?;
+
+        let branch = match branch {
+            Some(name) => {
+                validate_git_branch(name)?;
+                name.to_string()
+            }
+            None => {
+                let candidate = if crate::git::from_hex(&remote.used_ref).is_ok() {
+                    &remote.default_branch
+                } else {
+                    &remote.used_ref
+                };
+                validate_git_branch(candidate)?;
+                candidate.clone()
+            }
+        };
+
+        let mut repo = Repo::init(destination)?;
+        repo.config.metadata.track_uid_gid = false;
+        repo.config.metadata.track_mtime = false;
+        repo.config.metadata.track_xattrs = false;
+        fs::write(repo.volt_dir.join(CONFIG_FILE), repo.config.to_toml()?)?;
+
+        let response = git_remote::open_archive(&target, &remote.sha, token)?;
+        let decoder = GzDecoder::new(response.into_reader());
+        let mut archive = Archive::new(decoder);
+        let mut imported = Vec::new();
+
+        for item in archive.entries()? {
+            let mut entry = item?;
+            let source_path = entry.path()?.into_owned();
+            let components: Vec<_> = source_path.components().collect();
+            // GitHub archives wrap everything in `<repo>-<sha>/`.
+            if components.len() <= 1 {
+                continue;
+            }
+            let relative: PathBuf = components[1..]
+                .iter()
+                .map(|part| part.as_os_str())
+                .collect();
+            if relative.components().any(|part| {
+                matches!(
+                    part,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            }) {
+                return Err(Error::InvalidPath(relative.display().to_string()));
+            }
+            let relative_text = relative.to_string_lossy().replace('\\', "/");
+            let absolute = worktree::absolute(&repo.root, &relative_text)?;
+            let header = entry.header();
+            let entry_type = header.entry_type();
+            let raw_mode = header.mode().unwrap_or(0o100_644);
+
+            let mode = if entry_type.is_dir() {
+                fs::create_dir_all(&absolute)?;
+                0o40000
+            } else if entry_type.is_symlink() {
+                if let Some(parent) = absolute.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                worktree::remove(&repo.root, &absolute)?;
+                entry.unpack(&absolute)?;
+                0o120000
+            } else if entry_type.is_file() {
+                if let Some(parent) = absolute.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                worktree::remove(&repo.root, &absolute)?;
+                entry.unpack(&absolute)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let permissions = if raw_mode & 0o111 == 0 { 0o644 } else { 0o755 };
+                    fs::set_permissions(&absolute, fs::Permissions::from_mode(permissions))?;
+                }
+                #[cfg(windows)]
+                if raw_mode & 0o222 == 0 {
+                    let mut permissions = fs::metadata(&absolute)?.permissions();
+                    permissions.set_readonly(true);
+                    fs::set_permissions(&absolute, permissions)?;
+                }
+                if raw_mode & 0o111 == 0 {
+                    0o100_644
+                } else {
+                    0o100_755
+                }
+            } else {
+                continue;
+            };
+
+            imported.push(GitImportedEntry {
+                path: relative_text,
+                mode,
+                sha: [0; 20],
+            });
+        }
+
+        let mut summary = GitImportSummary {
+            commits: 1,
+            files: imported
+                .iter()
+                .filter(|entry| !entry.is_dir() && !entry.is_symlink())
+                .count(),
+            symlinks: imported.iter().filter(|entry| entry.is_symlink()).count(),
+            dirs: imported.iter().filter(|entry| entry.is_dir()).count(),
+            branch: branch.clone(),
+            git_sha,
+            volt_commit: [0; 32],
+        };
+
+        repo.add_all()?;
+        Self::git_neutralize(&mut repo, &imported)?;
+        // Restage once more so the commit carries the metadata of the
+        // materialized worktree (notably Windows directory mode). Without this
+        // the freshly imported tree would immediately look dirty.
+        repo.add_all()?;
+        let staged = repo.list_entries()?;
+        let tree = history::tree_hash(&staged)?;
+        let author = if remote.author.trim().is_empty() {
+            "volt".to_string()
+        } else {
+            remote.author.clone()
+        };
+        let id =
+            history::commit_hash_imported(&[], &tree, &remote.message, &author, remote.timestamp);
+        let commit = CommitRow {
+            id,
+            parent: None,
+            parents: Vec::new(),
+            tree_id: tree,
+            message: remote.message.clone(),
+            author: author.clone(),
+            created_at: remote.timestamp,
+        };
+        repo.db.transaction(|conn| {
+            db::insert_tree(conn, &commit.tree_id, &staged)?;
+            db::insert_commit(conn, &commit)?;
+            db::set_ref(conn, &branch_ref(&branch)?, &commit.id)?;
+            db::upsert_git_mapping(conn, "commit", &id, &git_sha, &branch)?;
+            Ok(())
+        })?;
+        repo.set_head_ref(&branch_ref(&branch)?)?;
+        summary.volt_commit = id;
         Ok(summary)
     }
 

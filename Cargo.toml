@@ -1,6 +1,6 @@
 [package]
 name = "volt"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "VCS for large data: content-defined chunks, VCDIFF deltas, SQL metadata"
@@ -38,6 +38,8 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 rayon = "1.12"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 toml = "1"

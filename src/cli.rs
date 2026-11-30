@@ -377,20 +377,47 @@ pub enum GitAction {
         email: Option<String>,
     },
 
-    /// Import a Git commit and its ancestors into a new Volt repository.
+    /// Import a local Git commit and its ancestors, or a GitHub URL snapshot.
     Import {
+        /// Local Git repository or `https://github.com/OWNER/REPO`.
         #[arg(value_name = "SOURCE")]
-        source: PathBuf,
+        source: String,
 
         #[arg(value_name = "DEST")]
         destination: PathBuf,
 
-        /// Git ref to import.
+        /// Git ref to import; local default is HEAD, remote default is the default branch.
         #[arg(long, default_value = "HEAD")]
         reference: String,
 
         /// Volt branch to create; defaults to the Git branch.
         #[arg(long, value_name = "NAME")]
         branch: Option<String>,
+    },
+
+    /// Fetch the latest GitHub commit snapshot into a new Volt repository.
+    Fetch {
+        /// GitHub repository URL, e.g. https://github.com/OWNER/REPO.
+        #[arg(value_name = "URL")]
+        source: String,
+
+        #[arg(value_name = "DEST")]
+        destination: PathBuf,
+
+        /// Branch, tag or SHA to fetch; defaults to the repository default branch.
+        #[arg(long, value_name = "REF")]
+        reference: Option<String>,
+
+        /// Volt branch to create; defaults to the fetched branch.
+        #[arg(long, value_name = "NAME")]
+        branch: Option<String>,
+
+        /// Environment variable holding the bearer token for private repositories.
+        #[arg(
+            long = "token-env",
+            value_name = "VAR",
+            default_value = "VOLT_BUNDLE_TOKEN"
+        )]
+        token_env: String,
     },
 }

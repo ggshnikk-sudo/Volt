@@ -160,6 +160,7 @@ pub enum Key {
     GitExported,
     GitImported,
     GitLossy,
+    GitRemoteSnapshot,
     GitError,
     HintGit,
 }
@@ -650,13 +651,19 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::Ru, Key::GitLossy) => {
             "Мост Git теряет данные: uid/gid, mtime, xattrs и атрибуты Windows не сохраняются."
         }
+        (Locale::En, Key::GitRemoteSnapshot) => {
+            "GitHub fetch is snapshot-only: the Volt commit has no Git parents."
+        }
+        (Locale::Ru, Key::GitRemoteSnapshot) => {
+            "Загрузка из GitHub создаёт только snapshot: у Volt-коммита нет родителей из Git."
+        }
         (Locale::En, Key::GitError) => "Git bridge error: {message}",
         (Locale::Ru, Key::GitError) => "ошибка моста Git: {message}",
         (Locale::En, Key::HintGit) => {
-            "Run `volt git export <DEST>` inside a Volt repo, or `volt git import <SOURCE> <DEST>` into a new directory."
+            "Run `volt git export <DEST>` inside a Volt repo, `volt git import <SOURCE> <DEST>` from a local Git repo or GitHub URL, or `volt git fetch <URL> <DEST>` for the latest GitHub commit."
         }
         (Locale::Ru, Key::HintGit) => {
-            "Выполните `volt git export <DEST>` внутри репозитория Volt или `volt git import <SOURCE> <DEST>` в новую директорию."
+            "Выполните `volt git export <DEST>` внутри репозитория Volt, `volt git import <SOURCE> <DEST>` из локального Git-репозитория или GitHub URL либо `volt git fetch <URL> <DEST>` для последнего коммита GitHub."
         }
     }
 }
