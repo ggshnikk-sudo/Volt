@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Volt
+GenericName=Version Control
+Comment=Version control for very large data with SQL metadata
+Exec=volt %F
+Icon=volt
+Terminal=true
+Categories=Development;VCS;
+Keywords=git;vcs;backup;chunking;deduplication;
+StartupNotify=false

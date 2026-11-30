@@ -1,0 +1,405 @@
+# Volt
+
+[![ci](https://github.com/ggshnikk-sudo/Volt/actions/workflows/ci.yml/badge.svg)](https://github.com/ggshnikk-sudo/Volt/actions/workflows/ci.yml)
+[![release](https://github.com/ggshnikk-sudo/Volt/actions/workflows/release.yml/badge.svg)](https://github.com/ggshnikk-sudo/Volt/actions/workflows/release.yml)
+
+**Volt** — система контроля версий для очень больших данных. Содержимое режется на
+content-defined чанки, сжимается zstd, дельты VCDIFF хранятся отдельно, а метаданные
+права, symlink, uid/gid, mtime и xattrs — в SQLite. На Windows вместо POSIX-xattr
+сохраняются восстанавливаемые биты `FILE_ATTRIBUTE_*`.
+
+> Родной формат Volt является источником истины. Git — только необязательный lossy-мост.
+
+---
+
+## Возможности
+
+- **FastCDC v2020 CDC**, а не фиксированные блоки: вставка/удаление байт в середине файла не перебивает все границы чанков.
+- **Bounded memory** везде: потоковое чтение, сжатие, SQL-запись, bundle и Git-экспорт.
+- **Метаданные как данные**: полный `mode`, uid/gid, mtime (ns), xattrs и Windows attributes попадают в коммит и diff.
+- **История**: неизменяемые деревья, коммиты, refs, HEAD, branch, checkout, merge, conflicts, resolve.
+- **Надёжность**: BLAKE3 на каждый чанк, `doctor`, самолечение битых/отсутствующих чанков, паки с индексом в SQL.
+- **Дельты**: VCDIFF-кэш с выбором base по сходству чанков; полные чанки всегда остаются источником истины.
+- **Перенос**: streaming bundle v1/v2, инкрементальные цепочки, шифрование, HTTP(S) push/pull, реестр копий.
+- **Мост Git**: локальный bare Git без `git2` и внешнего `git` в рантайме; SHA-1 и loose-объекты реализованы в Rust.
+- **Двуязычный CLI**: `locale = "en" | "ru"` в `.volt/config.toml`, override через `VOLT_LOCALE`.
+
+---
+
+## Установка
+
+### Windows
+
+Скачай `volt-setup.exe` из [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+Установщик Inno Setup ставит `volt.exe` в `%ProgramFiles%\Volt` и по желанию:
+
+- добавляет ярлык на рабочий стол;
+- дописывает папку Volt в `PATH` текущего пользователя.
+
+После установки открой новый терминал:
+
+```powershell
+volt --version
+volt --help
+```
+
+### Debian / Ubuntu
+
+```bash
+sudo apt install ./volt_0.1.0_amd64.deb
+volt --version
+```
+
+Имя файла зависит от версии и архитектуры; точный артефакт ищи в
+[Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+
+### Linux AppImage
+
+```bash
+chmod +x Volt-x86_64.AppImage
+./Volt-x86_64.AppImage --version
+```
+
+Если FUSE не настроен:
+
+```bash
+./Volt-x86_64.AppImage --appimage-extract-and-run --version
+```
+
+### Из исходников
+
+```bash
+cargo build --release --locked
+./target/release/volt --help
+```
+
+на Windows:
+
+```powershell
+cargo build --release --locked
+.\target\release\volt.exe --help
+```
+
+Требования: Rust 1.85+.
+
+---
+
+## Быстрый старт
+
+```powershell
+volt init my-data
+cd my-data
+
+volt add --all
+volt commit -m "initial import"
+
+volt status
+volt diff
+volt log
+```
+
+`volt init` создаёт `.volt` внутри выбранной папки. Команды ищут `.volt` от текущего
+каталога вверх, поэтому работать нужно из каталога репозитория или его подпапки.
+
+---
+
+## Справочник команд
+
+Глобальные флаги:
+
+| Флаг | Назначение |
+| --- | --- |
+| `--verbose` | Подробный вывод; то же можно включить через `RUST_LOG=volt=debug`. |
+| `--version` | Версия бинарника. |
+| `--help` | Справка по команде. |
+
+### Основные
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt init [PATH]` | Создать репозиторий. Путь по умолчанию — `.`. | `volt init .` |
+| `volt add <PATH>...` | Чанковать, хэшировать, сжать и записать пути в SQL. | `volt add data.bin images/` |
+| `volt add -A`, `volt add --all` | Добавить всё и удалить исчезнувшие пути из индекса. | `volt add --all` |
+| `volt commit -m <MSG>` | Заморозить индекс в неизменяемый коммит. | `volt commit -m "batch 12"` |
+| `volt status` | Показать staged / unstaged / untracked. | `volt status` |
+| `volt diff` | HEAD → рабочее дерево. | `volt diff` |
+| `volt diff --staged` | HEAD → индекс. | `volt diff --staged` |
+| `volt log` | История коммитов, новые первыми. | `volt log` |
+| `volt ls-files` | Список путей с сохранёнными метаданными. | `volt ls-files` |
+| `volt hash <PATH>` | ID файла и число чанков без добавления. | `volt hash big.bin` |
+
+### Ветки, слияние, восстановление
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt branch` | Список веток. | `volt branch` |
+| `volt branch <NAME>` | Создать ветку. | `volt branch feature` |
+| `volt branch -d <NAME>` | Удалить ветку. | `volt branch -d feature` |
+| `volt checkout <BRANCH>` | Переключить HEAD и обновить рабочее дерево. | `volt checkout main` |
+| `volt merge <REF>` | Fast-forward или merge-коммит с ближайшим общим предком. | `volt merge feature` |
+| `volt merge -m <MSG>` | Сообщение merge-коммита. | `volt merge feature -m "merge feature"` |
+| `volt merge --continue` | Завершить слияние после разрешения конфликтов. | `volt merge --continue` |
+| `volt merge --abort` | Отменить слияние и вернуть дерево HEAD. | `volt merge --abort` |
+| `volt merge --write-stages` | Положить base/ours/theirs в `.volt/conflicts/`. | `volt merge --write-stages` |
+| `volt conflicts` | Список неразрешённых путей. | `volt conflicts` |
+| `volt resolve --ours <PATH>...` | Взять версию HEAD. | `volt resolve --ours a.txt` |
+| `volt resolve --theirs <PATH>...` | Взять версию сливаемой стороны. | `volt resolve --theirs a.txt` |
+| `volt resolve --ours --all` | Разрешить все конфликты, взяв версию HEAD. | `volt resolve --ours --all` |
+| `volt restore [PATH]...` | Восстановить пути из HEAD. | `volt restore a.txt` |
+| `volt restore --source <REF>` | Восстановить из ветки/коммита/префикса хэша. | `volt restore --source 98a0a6e4` |
+| `volt restore --force` | Перезаписать локальные изменения. | `volt restore --force` |
+
+### Целостность и хранение
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt doctor` | Проверить каждый чанк по BLAKE3. | `volt doctor` |
+| `volt gc` | Упаковать рыхлые чанки в паки. | `volt gc` |
+
+`volt add` умеет лечить отсутствующие и повреждённые чанки из исходного файла,
+а `restore` может откатиться к рыхлому чанку, если кадр в паке испорчен.
+
+### Bundle и перенос
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt bundle create <FILE>` | Потоковый bundle с SQL-снимком, config, HEAD, refs и объектами. | `volt bundle create backup.volt` |
+| `volt bundle create --base <FILE>...` | Инкрементальный bundle v2 относительно цепочки. | `volt bundle create delta.volt --base root.volt` |
+| `volt bundle create --encrypt` | Argon2id + ChaCha20-Poly1305. | `volt bundle create secret.volt --encrypt` |
+| `volt bundle verify <FILE>` | Проверить манифест и все записи. | `volt bundle verify backup.volt` |
+| `volt bundle import <FILE> <DEST>` | Импортировать в новый worktree. | `volt bundle import backup.volt restored` |
+| `volt bundle push <FILE> <URL>` | Проверить и загрузить по HTTP(S) через PUT. | `volt bundle push backup.volt https://host/b.volt` |
+| `volt bundle pull <URL> <FILE>` | Скачать во staging, проверить, опубликовать. | `volt bundle pull https://host/b.volt b.volt` |
+
+Общие опции bundle:
+
+| Опция | Назначение |
+| --- | --- |
+| `--base <FILE>` | Повторяемый базовый bundle в порядке root → … → previous. |
+| `--encrypt` | Только при создании: включить шифрование. |
+| `--passphrase-env VAR` | Имя env-переменной с паролем; по умолчанию `VOLT_BUNDLE_PASSPHRASE`. |
+| `--token-env VAR` | Имя env-переменной с токеном; по умолчанию `VOLT_BUNDLE_TOKEN`, fallback `GITHUB_TOKEN`. |
+
+Секреты **никогда** не принимаются в argv и не сохраняются в `.volt`.
+
+### Реестр копий
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt bundle registry add <SOURCE>` | Проверить и зарегистрировать цепочку. | `volt bundle registry add backup.volt` |
+| `volt bundle registry add --base ...` | Зарегистрировать цепочку с базовыми bundle. | `volt bundle registry add d.volt --base r.volt` |
+| `volt bundle registry add --name NAME` | Короткое имя записи. | `volt bundle registry add b.volt --name nightly` |
+| `volt bundle registry list` | Список с признаком доступности. | `volt bundle registry list` |
+| `volt bundle registry pick` | Выбрать самую свежую доступную цепочку. | `volt bundle registry pick` |
+| `volt bundle registry pick --manifest HEX` | Выбрать по финальному BLAKE3-манифесту. | `volt bundle registry pick --manifest 2c58…` |
+| `volt bundle registry import <DEST>` | Импортировать лучшую запись в новый worktree. | `volt bundle registry import restored` |
+
+Реестр живёт в `.volt/bundles.toml`, а вне репозитория — в `~/.volt/bundles.toml`.
+
+### Lossy-мост Git
+
+| Команда | Что делает | Пример |
+| --- | --- | --- |
+| `volt git export <DEST>` | Записать bare Git-репозиторий со стандартными loose-объектами. | `volt git export ../repo.git` |
+| `volt git export --source REF` | Источник: ref, ветка или префикс хэша; по умолчанию `HEAD`. | `volt git export out.git --source main` |
+| `volt git export --branch NAME` | Имя ветки в Git; по умолчанию имя ветки Volt. | `volt git export out.git --branch main` |
+| `volt git export --email EMAIL` | Email автора; затем `VOLT_GIT_EMAIL`, иначе `volt@localhost`. | `volt git export out.git --email me@example.com` |
+| `volt git import <SOURCE> <DEST>` | Создать новый Volt-репозиторий из Git-истории. | `volt git import repo.git restored` |
+| `volt git import --reference REF` | Git- ref для импорта; по умолчанию `HEAD`. | `volt git import repo.git restored --reference HEAD` |
+| `volt git import --branch NAME` | Имя ветки в новом Volt-репозитории. | `volt git import repo.git restored --branch main` |
+
+Через мост проходят только содержимое, пути, бит executable и symlink-цели.
+`uid/gid`, `mtime`, xattrs и `FILE_ATTRIBUTE_*` не переносятся. Volt-ID при импорте
+всегда пересчитываются в отдельном домене хэша, а Git SHA хранятся в `git_sha_map`.
+
+Пуш на GitHub делается обычным `git` поверх экспортированного bare-репозитория:
+
+```powershell
+cd my-data
+volt git export ..\my-data.git --branch main --email volt@example.test
+git -C ..\my-data.git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push https://github.com/OWNER/REPO.git HEAD:refs/heads/main
+```
+
+Токен берётся из `gh` keyring, в argv и файлы не попадает.
+
+---
+
+## Примеры
+
+### CDC: вставка байта не перебивает весь файл
+
+FastCDC находит границы по содержимому. Тест в `src/chunking.rs` вставляет 1 байт
+в 8 МиБ псевдослучайных данных и проверяет, что сохраняются все чанки, кроме максимум двух.
+
+```rust
+let before = split(&data, &config);
+let mut changed = data.clone();
+changed.splice(64..64, [7u8]);
+let after = split(&changed, &config);
+// intersection(before, after) >= before.len() - 2
+```
+
+### Метаданные участвуют в diff
+
+```powershell
+# Unix
+chmod 750 data.bin
+volt status
+volt diff
+
+# Windows: скрытый и архивный биты
+attrib +h +a data.bin
+volt status
+volt diff
+```
+
+`chmod` и `FILE_ATTRIBUTE_*` видны как отдельные `metadata`-изменения, даже если
+содержимое файла не тронуто.
+
+### Инкрементальный и шифрованный backup
+
+```powershell
+# root
+volt bundle create root.volt
+
+# delta относительно root
+volt bundle create delta.volt --base root.volt
+
+# зашифрованная цепочка
+$env:VOLT_BUNDLE_PASSPHRASE = 'correct horse battery staple'
+volt bundle create secret-root.volt --encrypt
+volt bundle create secret-delta.volt --encrypt --base secret-root.volt
+volt bundle verify secret-delta.volt --base secret-root.volt
+```
+
+Пароль из env можно переопределить: `--passphrase-env MY_PASS_VAR`.
+
+### Сеть и реестр
+
+```powershell
+$env:VOLT_BUNDLE_TOKEN = '...'
+volt bundle push root.volt https://example.com/bundles/root.volt
+volt bundle pull https://example.com/bundles/root.volt pulled.volt
+
+volt bundle registry add pulled.volt --name nightly
+volt bundle registry list
+volt bundle registry pick --manifest 2c58…
+volt bundle registry import restored
+```
+
+### Локализация
+
+```powershell
+# в .volt/config.toml
+# locale = "ru"
+
+$env:VOLT_LOCALE = 'en'
+volt status
+```
+
+---
+
+## Живой пример: импорт крупного проекта в Volt
+
+Ниже — реальный лог прогона на [ripgrep](https://github.com/BurntSushi/ripgrep):
+231 файл, 79 593 строки. Сначала снимается snapshot в Git с loose-объектами,
+затем он импортируется через `volt git import`, правится один файл, делается
+второй коммит, чанки упаковываются, создаётся bundle и снова выполняется
+lossy-экспорт в Git. Внешний `git fsck --strict` подтверждает корректность объектов.
+
+```text
+PS> volt git import source volt-ripgrep --reference HEAD --branch main
+Imported 1 commit(s) from Git d989f33e4b03d39a58fa801bca773110d392a87e into a new Volt repository at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\volt-ripgrep.
+Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
+PS> cd volt-ripgrep; volt log
+98a0a6e417c6c8d3  1796033685  Volt Demo  ripgrep snapshot for Volt demo
+
+PS> volt add --all
+Added 230 file(s), 59 dir(s), 1 symlink(s): 1 new chunk(s) / 230 total, 7.8 KiB newly stored
+PS> volt commit -m "add Volt demo note"
+Committed ec9ab64f8d3766d4 — 290 path(s): add Volt demo note
+PS> volt status
+Working tree clean.
+PS> volt log
+ec9ab64f8d3766d4  1796033874  KDFX Modes  add Volt demo note
+98a0a6e417c6c8d3  1796033685  Volt Demo  ripgrep snapshot for Volt demo
+
+PS> volt doctor
+Checked 210 chunk(s): 0 missing, 0 corrupt
+Repository looks healthy.
+PS> volt gc
+Packed 210 chunk(s) into 1 pack(s), 720.7 KiB written; removed 210 loose file(s)
+PS> volt doctor
+Checked 210 chunk(s): 0 missing, 0 corrupt
+Repository looks healthy.
+PS> volt bundle create ..\demo.volt
+Bundle written: 4 entry/entries, 1.2 MiB; merge state excluded
+PS> volt bundle verify ..\demo.volt
+Bundle OK: 4 entry/entries, 1.2 MiB
+PS> volt git export ..\demo.git --branch main --email volt@example.test
+Exported 2 commit(s) to Git at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\demo.git on main (151bd2761e2dfae3c520e96254468b76233a8623).
+Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
+PS> git -C ..\demo.git fsck --strict
+PS> git -C ..\demo.git log --oneline --decorate --all
+151bd27 (HEAD -> main) add Volt demo note
+780e8af ripgrep snapshot for Volt demo
+```
+
+Что здесь видно:
+
+- адаптация метаданных после импорта заняла один новый чанк; остальные 229
+  записей файлов переиспользовали уже существующие чанки;
+- `doctor` проверяет все 210 чанков по BLAKE3;
+- `gc` превращает их в один пак без потери проверяемости;
+- bundle укладывается в 1.2 МиБ и проходит верификацию;
+- повторный Git-экспорт даёт стандартный bare Git, который принимает внешний `git fsck`.
+
+---
+
+## Как устроено
+
+1. **Chunking.** `fastcdc` v2020 (`FastCDC`/`StreamCDC`), минимум 256 КиБ, средний 1 МиБ, максимум 4 МиБ. Границы зависят от байтов, а не от позиции.
+2. **Хэши.** `BLAKE3("volt-chunk-v1\0" || data)`, `BLAKE3("volt-file-v1\0" || size || chunk_hashes)`, дерево и коммит — тоже domain-separated BLAKE3.
+3. **Сжатие.** zstd level 3; дельты VCDIFF хранятся отдельно и никогда не перезаписывают базовые чанки.
+4. **SQL.** SQLite/WAL хранит `entries`, `chunks`, `files`, `file_chunks`, `deltas`, `packs`, `pack_chunks`, `trees`, `tree_entries`, `commits`, `commit_parents`, `refs`, `merge_*`, `git_sha_map`.
+5. **История.** Коммит замораживает текущий индекс в `tree_entries`; refs и HEAD живут в SQL. Single-parent ID сохранены как есть; импортированные коммиты используют домен `volt-git-import-commit-v1\0`.
+6. **Поток.** Параллельные воркеры читают/хэшируют/сжимают, один SQL-писатель фиксирует результат. Очереди ограничены, расход памяти не растёт с размером файла.
+
+Подробности — в [DESIGN.md](DESIGN.md) и [ADR](docs/adr/).
+
+---
+
+## CI и релизы
+
+- `.github/workflows/ci.yml` — `fmt`, `clippy -D warnings`, `test`, `build` на Ubuntu и Windows.
+- `.github/workflows/release.yml` — при теге `v*` или вручную (`workflow_dispatch`) собирает:
+  - `volt-setup.exe` — Windows-установщик Inno Setup;
+  - `volt_*.deb` — Debian/Ubuntu-пакет через `cargo-deb`;
+  - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
+
+Артефакты прикрепляются к GitHub Release с авто-notes.
+
+Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
+экспортируются через `volt git export`, а для публикации используется обычный
+Git-транспорт. CI не заменяет Volt — он только строит установщики из экспортированного
+дерева.
+
+---
+
+## Ограничения v1
+
+- Device/FIFO не поддерживаются: явная ошибка с подсказкой.
+- Mtime симлинков не хранится — API не позволяет его восстановить.
+- `ignore`-файлы и submodule — вне области v1.
+- Git-мост не поддерживает packed objects, annotated tags и submodules; не-UTF-8 имена в tree отклоняются.
+- Полная кросс-проверка Android заблокирована отсутствующим Android clang для `zstd-sys`.
+
+---
+
+## Технологии
+
+Rust 1.85+, `fastcdc` v2020, `blake3`, `zstd`, `oxidelta` (VCDIFF),
+`rusqlite` (bundled SQLite, WAL), `rayon`, `crossbeam-channel`, `clap`, `argon2`,
+`chacha20poly1305`, `ureq`, `flate2` (loose Git-объекты). `memmap2` не используется.
+
+Лицензия: MIT OR Apache-2.0. Смотри [LICENSE-MIT](LICENSE-MIT) и `Cargo.toml`.
