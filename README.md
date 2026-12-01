@@ -457,9 +457,10 @@ Working tree clean.
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
 Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
-[v0.1.2](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.2) содержит
-`volt-setup.exe` (4.8 МиБ, SHA256 `aa4e57a8c924034f977e4e8fde340f1bb25b47b9b63a64a0e125465d3d63ee09`),
-`volt_0.1.2-1_amd64.deb` (3.1 МиБ) и `Volt-x86_64.AppImage` (4.2 МиБ).
+[v0.1.3](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.3) содержит
+`volt-setup.exe` (4.9 МиБ, SHA256 `513ef5320e823c44869b17aea53ecaf8d95ba2e87515b7e694c7cfaf368eefbd`),
+`volt_0.1.3-1_amd64.deb` (3.3 МиБ, SHA256 `d24cc805ee055d2e01ee49275d4f2ba9d8504d84f8c1198b90e29ccb1c33901f`)
+и `Volt-x86_64.AppImage` (4.4 МиБ, SHA256 `de84cee2f4e41b6e63f15a6cb96975ac9b9e736a62229372de0d15145419673a`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
