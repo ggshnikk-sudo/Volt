@@ -34,6 +34,7 @@ pub enum Key {
     Added,
     Deltas,
     Skipped,
+    Ignored,
     LsHeader,
     HashInfo,
     Repaired,
@@ -205,6 +206,8 @@ fn template(locale: Locale, key: Key) -> &'static str {
         }
         (Locale::En, Key::Skipped) => "Skipped {count} path(s) inside .volt",
         (Locale::Ru, Key::Skipped) => "Пропущено путей внутри .volt: {count}",
+        (Locale::En, Key::Ignored) => "Ignored {count} path(s) matched by .voltignore",
+        (Locale::Ru, Key::Ignored) => "Пропущено путей по .voltignore: {count}",
         (Locale::En, Key::LsHeader) => "MODE      SIZE  KIND     ID       PATH",
         (Locale::Ru, Key::LsHeader) => "РЕЖИМ     РАЗМЕР  ТИП      ID       ПУТЬ",
         (Locale::En, Key::HashInfo) => "{id}  {chunks} chunk(s)  {size}",

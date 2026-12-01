@@ -443,6 +443,16 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                     )
                 );
             }
+            if summary.ignored > 0 {
+                println!(
+                    "{}",
+                    i18n::t(
+                        *locale,
+                        Key::Ignored,
+                        &Vars::new().set("count", summary.ignored)
+                    )
+                );
+            }
             if summary.removed > 0 {
                 println!(
                     "{}",

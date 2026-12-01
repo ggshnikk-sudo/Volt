@@ -12,4 +12,5 @@ pub mod meta;
 pub mod output;
 pub mod repo;
 pub mod store;
+pub mod voltignore;
 pub mod worktree;

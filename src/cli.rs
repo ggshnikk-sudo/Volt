@@ -26,6 +26,7 @@ pub enum Command {
     },
 
     /// Chunk, hash, compress and record files/directories in SQL.
+    /// Paths matching .voltignore are skipped (gitignore syntax).
     Add {
         /// Also remove deleted paths from the index. Paths default to the worktree root.
         #[arg(short = 'A', long)]

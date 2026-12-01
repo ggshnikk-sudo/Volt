@@ -28,6 +28,7 @@ use crate::store::encrypted;
 use crate::store::deltas::DeltaStore;
 use crate::store::layout;
 use crate::store::packs::{self, PackReport, PackStore};
+use crate::voltignore::VoltIgnore;
 use crate::worktree;
 
 const DEFAULT_HEAD_REF: &str = "refs/heads/main";
@@ -90,7 +91,10 @@ pub struct AddSummary {
     /// Merge conflicts resolved by staging their paths.
     pub resolved: usize,
     pub skipped: usize,
-    /// Paths removed from the index by `add --all` because they no longer exist.
+    /// Paths skipped because they match a `.voltignore` rule.
+    pub ignored: usize,
+    /// Paths removed from the index by `add --all` because they no longer exist
+    /// or are now ignored.
     pub removed: usize,
 }
 
@@ -454,6 +458,7 @@ impl Repo {
     pub fn add(&mut self, paths: &[PathBuf]) -> Result<AddSummary> {
         let mut summary = AddSummary::default();
         let mut targets = Vec::new();
+        let ignores = VoltIgnore::load(&self.root)?;
 
         for path in paths {
             let abs = self.absolutize(path);
@@ -461,14 +466,30 @@ impl Repo {
                 summary.skipped += 1;
                 continue;
             }
-            if fs::symlink_metadata(&abs)?.is_dir() {
-                for entry in WalkDir::new(&abs)
-                    .into_iter()
-                    .filter_entry(|entry| !entry.path().starts_with(&self.volt_dir))
+            let is_dir = fs::symlink_metadata(&abs)?.is_dir();
+            if ignores.is_ignored(&abs, is_dir) {
+                summary.ignored += 1;
+                continue;
+            }
+            if is_dir {
+                let mut ignored_here = 0usize;
                 {
-                    let entry = entry.map_err(|error| Error::Walk(error.to_string()))?;
-                    targets.push(entry.into_path());
+                    let walker = WalkDir::new(&abs).into_iter().filter_entry(|entry| {
+                        if entry.path().starts_with(&self.volt_dir) {
+                            return false;
+                        }
+                        if ignores.is_ignored(entry.path(), entry.file_type().is_dir()) {
+                            ignored_here += 1;
+                            return false;
+                        }
+                        true
+                    });
+                    for entry in walker {
+                        let entry = entry.map_err(|error| Error::Walk(error.to_string()))?;
+                        targets.push(entry.into_path());
+                    }
                 }
+                summary.ignored += ignored_here;
             } else {
                 targets.push(abs);
             }
@@ -644,7 +665,8 @@ impl Repo {
 
     /// `volt add --all`: stage file contents and remove paths deleted from the worktree.
     pub fn add_all(&mut self) -> Result<AddSummary> {
-        let removed = self.prune_index()?;
+        let ignores = VoltIgnore::load(&self.root)?;
+        let removed = self.prune_index(&ignores)?;
         let root = self.root.clone();
         let mut summary = self.add(std::slice::from_ref(&root))?;
         summary.resolved += self.resolve_conflicts(&removed)?;
@@ -652,8 +674,8 @@ impl Repo {
         Ok(summary)
     }
 
-    fn prune_index(&mut self) -> Result<Vec<String>> {
-        let current = self.scan_paths()?;
+    fn prune_index(&mut self, ignores: &VoltIgnore) -> Result<Vec<String>> {
+        let current = self.scan_paths(ignores)?;
         let stale: Vec<String> = self
             .db
             .list_entries()?
@@ -670,25 +692,46 @@ impl Repo {
         Ok(stale)
     }
 
-    fn scan_paths(&self) -> Result<HashSet<String>> {
+    fn scan_paths(&self, ignores: &VoltIgnore) -> Result<HashSet<String>> {
         let mut paths = HashSet::new();
-        for item in WalkDir::new(&self.root)
-            .into_iter()
-            .filter_entry(|entry| !entry.path().starts_with(&self.volt_dir))
-        {
+        for item in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {
+            if entry.path().starts_with(&self.volt_dir) {
+                return false;
+            }
+            !ignores.is_ignored(entry.path(), entry.file_type().is_dir())
+        }) {
             let entry = item.map_err(|error| Error::Walk(error.to_string()))?;
             paths.insert(self.relative_string(entry.path())?);
         }
         Ok(paths)
     }
 
-    /// Full worktree snapshot used by `status`/`diff`: metadata + content IDs.
-    fn scan_worktree(&self) -> Result<Vec<EntryRow>> {
+    /// Worktree snapshot used by `status`/`diff`: metadata + content IDs.
+    /// Ignored paths are skipped unless they are tracked; tracked ignored files
+    /// stay visible so a rule added later can be committed as a deletion.
+    fn scan_worktree(
+        &self,
+        ignores: &VoltIgnore,
+        tracked: &HashSet<&str>,
+    ) -> Result<Vec<EntryRow>> {
         let mut rows = Vec::new();
-        for item in WalkDir::new(&self.root)
-            .into_iter()
-            .filter_entry(|entry| !entry.path().starts_with(&self.volt_dir))
-        {
+        for item in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {
+            if entry.path().starts_with(&self.volt_dir) {
+                return false;
+            }
+            let Ok(relative) = entry.path().strip_prefix(&self.root) else {
+                return true;
+            };
+            let path = relative.to_string_lossy().replace('\\', "/");
+            if path.is_empty() || tracked.contains(path.as_str()) {
+                return true;
+            }
+            let prefix = format!("{path}/");
+            if tracked.iter().any(|value| value.starts_with(&prefix)) {
+                return true;
+            }
+            !ignores.is_ignored(entry.path(), entry.file_type().is_dir())
+        }) {
             let item = item.map_err(|error| Error::Walk(error.to_string()))?;
             let abs = item.into_path();
             let path = self.relative_string(&abs)?;
@@ -1472,13 +1515,18 @@ impl Repo {
         let tree = self.db.commit(&commit)?.tree_id;
         let all = self.db.tree_entries(&tree)?;
         let index = self.db.list_entries()?;
+        let tracked: HashSet<&str> = all
+            .iter()
+            .chain(index.iter())
+            .map(|entry| entry.path.as_str())
+            .collect();
 
         let mut selected: HashSet<String> = HashSet::new();
         let mut targets: Vec<EntryRow> = Vec::new();
         if paths.is_empty() {
             selected.extend(all.iter().map(|entry| entry.path.clone()));
             selected.extend(index.iter().map(|entry| entry.path.clone()));
-            targets = all;
+            targets = all.clone();
         } else {
             for input in paths {
                 let path = worktree::normalize(input)?;
@@ -1506,8 +1554,9 @@ impl Repo {
                 .filter(|entry| selected.contains(&entry.path))
                 .cloned()
                 .collect();
+            let ignores = VoltIgnore::load(&self.root)?;
             let working: Vec<EntryRow> = self
-                .scan_worktree()?
+                .scan_worktree(&ignores, &tracked)?
                 .into_iter()
                 .filter(|entry| selected.contains(&entry.path))
                 .collect();
@@ -1631,7 +1680,6 @@ impl Repo {
     pub fn status(&self) -> Result<StatusReport> {
         let head = self.head_entries()?;
         let index = self.db.list_entries()?;
-        let worktree = self.scan_worktree()?;
         let conflicts = self.conflicts()?;
         let conflict_paths: HashSet<&str> = conflicts
             .iter()
@@ -1647,6 +1695,8 @@ impl Repo {
             .chain(index.iter())
             .map(|entry| entry.path.as_str())
             .collect();
+        let ignores = VoltIgnore::load(&self.root)?;
+        let worktree = self.scan_worktree(&ignores, &tracked)?;
         let before: Vec<EntryRow> = index
             .iter()
             .filter(|entry| tracked.contains(entry.path.as_str()))
@@ -1687,12 +1737,13 @@ impl Repo {
         }
 
         let index = self.db.list_entries()?;
-        let worktree = self.scan_worktree()?;
         let tracked: HashSet<&str> = head
             .iter()
             .chain(index.iter())
             .map(|entry| entry.path.as_str())
             .collect();
+        let ignores = VoltIgnore::load(&self.root)?;
+        let worktree = self.scan_worktree(&ignores, &tracked)?;
         let current: Vec<EntryRow> = worktree
             .into_iter()
             .filter(|entry| tracked.contains(entry.path.as_str()))

@@ -2209,3 +2209,107 @@ fn git_messages_and_errors_are_bilingual_without_secret_arguments() {
     ])
     .is_ok());
 }
+
+#[test]
+fn voltignore_uses_gitignore_syntax_during_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let mut repo = Repo::init(&root).unwrap();
+
+    fs::write(
+        root.join(".voltignore"),
+        "*.log\n!*important.log\nbuild/\n/root-only.txt\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("build")).unwrap();
+    fs::write(root.join("build/a.bin"), b"cache").unwrap();
+    fs::write(root.join("debug.log"), b"noise").unwrap();
+    fs::write(root.join("important.log"), b"keep").unwrap();
+    fs::write(root.join("root-only.txt"), b"noise").unwrap();
+    fs::create_dir_all(root.join("nested")).unwrap();
+    fs::write(root.join("nested/root-only.txt"), b"keep").unwrap();
+
+    let added = repo.add(std::slice::from_ref(&root)).unwrap();
+    assert!(added.ignored >= 3);
+
+    let paths: Vec<String> = repo
+        .list_entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert!(paths.contains(&".voltignore".to_string()));
+    assert!(paths.contains(&"important.log".to_string()));
+    assert!(paths.contains(&"nested/root-only.txt".to_string()));
+    assert!(!paths.contains(&"debug.log".to_string()));
+    assert!(!paths.contains(&"build/a.bin".to_string()));
+    assert!(!paths.contains(&"root-only.txt".to_string()));
+
+    fs::write(root.join("new-debug.log"), b"noise").unwrap();
+    fs::write(root.join("new-important.log"), b"keep").unwrap();
+    let status = repo.status().unwrap();
+    assert!(!status.untracked.iter().any(|path| path == "new-debug.log"));
+    assert!(status
+        .untracked
+        .iter()
+        .any(|path| path == "new-important.log"));
+}
+
+#[test]
+fn voltignore_prunes_paths_already_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let file = root.join("data.bin");
+    let mut repo = Repo::init(&root).unwrap();
+
+    fs::write(&file, b"data").unwrap();
+    repo.add(std::slice::from_ref(&file)).unwrap();
+    assert!(repo
+        .list_entries()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == "data.bin"));
+
+    fs::write(root.join(".voltignore"), "data.bin\n").unwrap();
+    let explicit = repo.add(std::slice::from_ref(&file)).unwrap();
+    assert_eq!(explicit.files, 0);
+    assert_eq!(explicit.ignored, 1);
+    assert!(repo
+        .list_entries()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == "data.bin"));
+
+    let all = repo.add_all().unwrap();
+    assert!(all.removed >= 1);
+    assert!(!repo
+        .list_entries()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.path == "data.bin"));
+}
+
+#[test]
+fn nested_voltignore_can_whitelist_files_but_not_excluded_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let mut repo = Repo::init(&root).unwrap();
+
+    fs::write(root.join(".voltignore"), "*.tmp\nlogs/\n").unwrap();
+    fs::create_dir_all(root.join("logs")).unwrap();
+    fs::write(root.join("logs/.voltignore"), "!keep.log\n").unwrap();
+    fs::write(root.join("logs/keep.log"), b"excluded parent").unwrap();
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::write(root.join("data/.voltignore"), "!keep.tmp\n").unwrap();
+    fs::write(root.join("data/keep.tmp"), b"whitelisted file").unwrap();
+
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    let paths: Vec<String> = repo
+        .list_entries()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert!(paths.contains(&"data/keep.tmp".to_string()));
+    assert!(!paths.contains(&"logs/keep.log".to_string()));
+}
