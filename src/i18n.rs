@@ -269,10 +269,10 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::En, Key::NetworkError) => "network transfer failed: {message}",
         (Locale::Ru, Key::NetworkError) => "ошибка сетевой передачи: {message}",
         (Locale::En, Key::HintNetwork) => {
-            "Check the URL and set VOLT_BUNDLE_TOKEN or GITHUB_TOKEN if needed."
+            "Check the URL and set the token env variable (--token-env) if needed."
         }
         (Locale::Ru, Key::HintNetwork) => {
-            "Проверьте URL и при необходимости задайте VOLT_BUNDLE_TOKEN или GITHUB_TOKEN."
+            "Проверьте URL и при необходимости задайте переменную токена (--token-env)."
         }
         (Locale::En, Key::RegistryAdded) => {
             "Registered '{name}' with {links} bundle link(s) at {path}."

@@ -378,9 +378,9 @@ pub enum GitAction {
         email: Option<String>,
     },
 
-    /// Import a local Git repository or a GitHub URL with full history.
+    /// Import a local Git repository or Git URL with full history.
     Import {
-        /// Local Git repository or `https://github.com/OWNER/REPO`.
+        /// Local Git repository or any Git URL, e.g. `https://example.com/team/repo.git`.
         #[arg(value_name = "SOURCE")]
         source: String,
 
@@ -398,7 +398,7 @@ pub enum GitAction {
 
     /// Clone a Git URL with its full history into a new Volt repository.
     Clone {
-        /// Git URL, e.g. https://github.com/OWNER/REPO.
+        /// Git URL, e.g. https://example.com/team/repo.git.
         #[arg(value_name = "URL")]
         source: String,
 

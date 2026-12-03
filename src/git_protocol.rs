@@ -1,7 +1,7 @@
 //! Git transport implemented through libgit2, with no external `git` process.
 //!
-//! Credentials come from the environment, an SSH agent, the OS keyring, or
-//! the GitHub CLI config file. Nothing is passed in argv or written into `.volt`.
+//! Credentials come from the environment, an SSH agent, or the OS keyring for
+//! the remote host. Nothing is passed in argv or written into `.volt`.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -19,59 +19,49 @@ fn git_error(action: &str, error: GitError) -> Error {
     Error::Git(format!("{action} failed: {error}"))
 }
 
-fn gh_hosts_path() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("GH_CONFIG_DIR") {
-        return Some(Path::new(&dir).join("hosts.yml"));
-    }
-    if cfg!(windows) {
-        if let Some(appdata) = env::var_os("APPDATA") {
-            return Some(Path::new(&appdata).join("GitHub CLI").join("hosts.yml"));
-        }
-    } else if let Some(config) = env::var_os("XDG_CONFIG_HOME") {
-        return Some(Path::new(&config).join("gh").join("hosts.yml"));
-    }
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
-    Some(
-        Path::new(&home)
-            .join(".config")
-            .join("gh")
-            .join("hosts.yml"),
-    )
+/// HTTP(S) authority details used to look up a host-specific credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HttpLocation<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    username: Option<&'a str>,
 }
 
-fn github_cli_user() -> Option<String> {
-    let text = std::fs::read_to_string(gh_hosts_path()?).ok()?;
-    let mut inside_host = false;
-    for line in text.lines() {
-        if !line.starts_with(char::is_whitespace) {
-            inside_host = line.trim_end() == "github.com:";
-            continue;
-        }
-        if inside_host {
-            let value = line.trim();
-            if let Some(user) = value.strip_prefix("user:") {
-                let user = user.trim().trim_matches(['"', '\'']);
-                if !user.is_empty() {
-                    return Some(user.to_string());
-                }
-            }
-        }
+fn http_location(url: &str) -> Option<HttpLocation<'_>> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
     }
-    None
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..end)?;
+    let (userinfo, host) = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => (Some(userinfo), host),
+        None => (None, authority),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let username = userinfo
+        .and_then(|value| value.split(':').next())
+        .filter(|value| !value.is_empty());
+    Some(HttpLocation {
+        scheme,
+        host,
+        username,
+    })
 }
 
 #[cfg(windows)]
-fn keyring_token(user: Option<&str>) -> Option<String> {
-    let user = user.unwrap_or("");
-    // Git Credential Manager holds the token that `git` itself would use, so
-    // prefer it over GitHub CLI targets that may belong to an older login.
+fn keyring_token(url: &str) -> Option<String> {
+    let location = http_location(url)?;
+    let user = location.username.unwrap_or("git");
     let targets = [
-        "git:https://github.com".to_string(),
-        format!("gh:github.com:{user}"),
-        "gh:github.com:".to_string(),
+        format!("git:{}://{}", location.scheme, location.host),
+        format!("{}://{}", location.scheme, location.host),
+        location.host.to_string(),
     ];
     for target in targets {
-        if let Ok(entry) = keyring::Entry::new_with_target(&target, "gh:github.com", user) {
+        if let Ok(entry) = keyring::Entry::new_with_target(&target, location.host, user) {
             if let Ok(password) = entry.get_password() {
                 if !password.is_empty() {
                     return Some(password);
@@ -83,16 +73,20 @@ fn keyring_token(user: Option<&str>) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn keyring_token(user: Option<&str>) -> Option<String> {
-    let user = user.unwrap_or("");
-    let entries = [
-        keyring::Entry::new("gh:github.com", user).ok(),
-        keyring::Entry::new("git:https://github.com", user).ok(),
+fn keyring_token(url: &str) -> Option<String> {
+    let location = http_location(url)?;
+    let user = location.username.unwrap_or("git");
+    let services = [
+        format!("git:{}://{}", location.scheme, location.host),
+        format!("{}://{}", location.scheme, location.host),
+        location.host.to_string(),
     ];
-    for entry in entries.into_iter().flatten() {
-        if let Ok(password) = entry.get_password() {
-            if !password.is_empty() {
-                return Some(password);
+    for service in services {
+        if let Ok(entry) = keyring::Entry::new(&service, user) {
+            if let Ok(password) = entry.get_password() {
+                if !password.is_empty() {
+                    return Some(password);
+                }
             }
         }
     }
@@ -100,34 +94,50 @@ fn keyring_token(user: Option<&str>) -> Option<String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn keyring_token(_user: Option<&str>) -> Option<String> {
+fn keyring_token(_url: &str) -> Option<String> {
     None
 }
 
-fn is_http(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
-}
-
 fn resolve_token(url: &str, explicit: Option<&str>) -> Option<String> {
-    if !is_http(url) {
-        return None;
-    }
+    http_location(url)?;
     explicit
         .filter(|token| !token.is_empty())
         .map(str::to_owned)
-        .or_else(|| env::var("GH_TOKEN").ok().filter(|token| !token.is_empty()))
         .or_else(|| {
-            env::var("GITHUB_TOKEN")
+            env::var("VOLT_GIT_TOKEN")
                 .ok()
                 .filter(|token| !token.is_empty())
         })
-        .or_else(|| {
-            if url.contains("github.com") {
-                keyring_token(github_cli_user().as_deref())
-            } else {
-                None
-            }
-        })
+        .or_else(|| keyring_token(url))
+}
+
+/// True for URL forms understood by libgit2's remote transports, not just one
+/// hosting provider.
+pub fn is_remote_url(source: &str) -> bool {
+    if http_location(source).is_some() {
+        return true;
+    }
+    if ["ssh://", "git://", "git+ssh://", "ssh+git://"]
+        .iter()
+        .any(|prefix| source.starts_with(prefix))
+    {
+        return true;
+    }
+    let Some((authority, path)) = source.split_once(':') else {
+        return false;
+    };
+    if authority.is_empty() || path.is_empty() || authority.contains(['/', '\\']) {
+        return false;
+    }
+    if authority.len() == 1
+        && authority
+            .chars()
+            .next()
+            .is_some_and(|value| value.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    authority.contains('@')
 }
 
 fn ssh_credential(username: Option<&str>) -> std::result::Result<Cred, GitError> {
@@ -156,12 +166,20 @@ fn ssh_credential(username: Option<&str>) -> std::result::Result<Cred, GitError>
     ))
 }
 
-fn callbacks<'a>(token: Option<&'a str>, rejected: &'a Mutex<Vec<String>>) -> RemoteCallbacks<'a> {
+fn callbacks<'a>(
+    token: Option<&'a str>,
+    default_username: &'a str,
+    rejected: &'a Mutex<Vec<String>>,
+) -> RemoteCallbacks<'a> {
     let mut callbacks = RemoteCallbacks::new();
     callbacks.credentials(move |_url, username_from_url, allowed| {
+        let username = username_from_url.unwrap_or(default_username);
+        if allowed.contains(CredentialType::USERNAME) {
+            return Cred::username(username);
+        }
         if allowed.contains(CredentialType::USER_PASS_PLAINTEXT) {
             if let Some(token) = token {
-                return Cred::userpass_plaintext("x-access-token", token);
+                return Cred::userpass_plaintext(username, token);
             }
         }
         if allowed.contains(CredentialType::SSH_KEY) {
@@ -186,17 +204,14 @@ fn callbacks<'a>(token: Option<&'a str>, rejected: &'a Mutex<Vec<String>>) -> Re
 /// Volt imports it as usual, so packed objects never reach `git` as a process.
 pub fn clone_bare(source: &str, destination: &Path, token: Option<&str>) -> Result<()> {
     let token = resolve_token(source, token);
+    let username = http_location(source)
+        .and_then(|location| location.username)
+        .unwrap_or("git");
     let rejected = Mutex::new(Vec::new());
-    let callbacks = callbacks(token.as_deref(), &rejected);
-    let header = token
-        .as_deref()
-        .map(|token| format!("Authorization: bearer {token}"));
+    let callbacks = callbacks(token.as_deref(), username, &rejected);
 
     let mut fetch = FetchOptions::new();
     fetch.remote_callbacks(callbacks);
-    if let Some(header) = header.as_deref() {
-        fetch.custom_headers(&[header]);
-    }
 
     let mut builder = RepoBuilder::new();
     builder
@@ -212,18 +227,15 @@ pub fn clone_bare(source: &str, destination: &Path, token: Option<&str>) -> Resu
 /// Push a branch from a Volt-exported bare repository through libgit2.
 pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>) -> Result<()> {
     let token = resolve_token(url, token);
+    let username = http_location(url)
+        .and_then(|location| location.username)
+        .unwrap_or("git");
     let rejected = Mutex::new(Vec::new());
-    let callbacks = callbacks(token.as_deref(), &rejected);
-    let header = token
-        .as_deref()
-        .map(|token| format!("Authorization: bearer {token}"));
+    let callbacks = callbacks(token.as_deref(), username, &rejected);
 
     let repo = Repository::open(local).map_err(|error| git_error("git push", error))?;
     let mut options = PushOptions::new();
     options.remote_callbacks(callbacks);
-    if let Some(header) = header.as_deref() {
-        options.custom_headers(&[header]);
-    }
 
     let mut remote = repo
         .remote_anonymous(url)
@@ -241,4 +253,61 @@ pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>) -> Resul
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_location_keeps_the_host_and_optional_user() {
+        assert_eq!(
+            http_location("https://git.example.test/team/repo.git"),
+            Some(HttpLocation {
+                scheme: "https",
+                host: "git.example.test",
+                username: None,
+            })
+        );
+        assert_eq!(
+            http_location("http://alice@git.example.test:8443/repo"),
+            Some(HttpLocation {
+                scheme: "http",
+                host: "git.example.test:8443",
+                username: Some("alice"),
+            })
+        );
+        assert_eq!(
+            http_location("https://[2001:db8::1]:8443/repo"),
+            Some(HttpLocation {
+                scheme: "https",
+                host: "[2001:db8::1]:8443",
+                username: None,
+            })
+        );
+        assert_eq!(http_location("git@example.test:repo.git"), None);
+    }
+
+    #[test]
+    fn remote_urls_are_not_limited_to_one_host() {
+        for remote in [
+            "https://git.example.test/team/repo.git",
+            "http://10.0.0.5:8080/team/repo",
+            "ssh://git@example.test/team/repo.git",
+            "git://example.test/repo.git",
+            "git@example.test:team/repo.git",
+        ] {
+            assert!(is_remote_url(remote), "{remote}");
+        }
+        for local in [
+            "repo.git",
+            "./repo",
+            "../repo",
+            "C:\\src\\repo",
+            "C:repo",
+            "file:///tmp/repo.git",
+        ] {
+            assert!(!is_remote_url(local), "{local}");
+        }
+    }
 }

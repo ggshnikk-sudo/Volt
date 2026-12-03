@@ -200,9 +200,6 @@ fn bundle_passphrase(name: &str) -> Result<Option<String>> {
 fn bundle_token(name: &str) -> Result<Option<String>> {
     let value = match std::env::var(name) {
         Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) if name != "GITHUB_TOKEN" => {
-            std::env::var("GITHUB_TOKEN").ok()
-        }
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {
             return Err(volt::error::Error::Network(format!(
@@ -1207,7 +1204,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 reference,
                 branch,
             } => {
-                let remote = volt::git_remote::parse(&source)?.is_some();
+                let remote = volt::git_protocol::is_remote_url(&source);
                 let summary = if remote {
                     let wanted = (reference != "HEAD").then_some(reference.as_str());
                     clone_git(

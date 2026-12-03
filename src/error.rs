@@ -147,7 +147,7 @@ impl Error {
             Self::PathNotConflicted(_) => Some("Run `volt conflicts` to list conflicted paths."),
             Self::Bundle(_) => Some("Run `volt bundle verify <file>` to locate the damage."),
             Self::Network(_) => {
-                Some("Check the URL and set VOLT_BUNDLE_TOKEN or GITHUB_TOKEN if needed.")
+                Some("Check the URL and set the token env variable (--token-env) if needed.")
             }
             Self::Registry(_) => {
                 Some("Run `volt bundle registry add <FILE|URL> [--base <SOURCE>...]` first.")
