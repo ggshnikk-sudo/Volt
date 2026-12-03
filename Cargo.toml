@@ -1,6 +1,6 @@
 [package]
 name = "volt"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 rust-version = "1.85"
 description = "VCS for large data: content-defined chunks, VCDIFF deltas, SQL metadata"
@@ -33,6 +33,12 @@ clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
 flate2 = "1.1"
 fastcdc = "5"
+git2 = { version = "0.21", default-features = false, features = [
+    "https",
+    "ssh",
+    "vendored-libgit2",
+    "vendored-openssl",
+] }
 oxidelta = "0.1"
 rand_core = { version = "0.6", features = ["getrandom"] }
 rayon = "1.12"
@@ -53,6 +59,12 @@ ignore = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile = "3"

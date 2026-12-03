@@ -7,6 +7,7 @@ use tracing_subscriber::EnvFilter;
 use volt::cli::{BundleAction, Cli, Command, GitAction, RegistryAction};
 use volt::config::Config;
 use volt::error::{Error, Result};
+use volt::git_protocol;
 use volt::hash::{self, Hash};
 use volt::history::{Change, ChangeKind};
 use volt::i18n::{self, Key, Locale, Vars};
@@ -316,6 +317,67 @@ fn print_git_import(locale: Locale, summary: &GitImportSummary, destination: &Pa
     let _ = summary.files;
     let _ = summary.symlinks;
     let _ = summary.dirs;
+}
+
+fn print_git_cloned(locale: Locale, summary: &GitImportSummary, destination: &Path) {
+    println!(
+        "{}",
+        i18n::t(
+            locale,
+            Key::GitCloned,
+            &Vars::new()
+                .set("commits", summary.commits)
+                .set("sha", volt::git::to_hex(&summary.git_sha))
+                .set("path", destination.display())
+        )
+    );
+}
+
+fn clone_git(
+    source: &str,
+    destination: &Path,
+    reference: Option<&str>,
+    branch: Option<&str>,
+    token_env: &str,
+) -> Result<GitImportSummary> {
+    let token = bundle_token(token_env)?;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".volt-clone-")
+        .tempdir_in(parent)?;
+    let git_dir = staging.path().join("source.git");
+    git_protocol::clone_bare(source, &git_dir, token.as_deref())?;
+    Repo::git_import(
+        &git_dir,
+        destination,
+        reference.unwrap_or("HEAD"),
+        branch,
+        None,
+    )
+}
+
+fn push_git(
+    url: &str,
+    source: &str,
+    branch: Option<&str>,
+    email: Option<&str>,
+    token_env: &str,
+) -> Result<GitExportSummary> {
+    let mut repo = Repo::discover(Path::new("."))?;
+    let tmp = repo.volt_dir.join("tmp");
+    fs::create_dir_all(&tmp)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".volt-push-")
+        .tempdir_in(tmp)?;
+    let git_dir = staging.path().join("push.git");
+    let summary = repo.git_export(&git_dir, source, branch, email)?;
+    let token = bundle_token(token_env)?;
+    git_protocol::push(&git_dir, url, &summary.branch, token.as_deref())?;
+    Ok(summary)
 }
 
 fn print_apply(locale: Locale, applied: &ApplySummary) {
@@ -1148,12 +1210,12 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 let remote = volt::git_remote::parse(&source)?.is_some();
                 let summary = if remote {
                     let wanted = (reference != "HEAD").then_some(reference.as_str());
-                    Repo::git_fetch(
+                    clone_git(
                         &source,
                         &destination,
                         wanted,
                         branch.as_deref(),
-                        bundle_token("VOLT_BUNDLE_TOKEN")?.as_deref(),
+                        "VOLT_BUNDLE_TOKEN",
                     )?
                 } else {
                     Repo::git_import(
@@ -1172,11 +1234,65 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                         }
                     }
                 }
-                print_git_import(*locale, &summary, &destination);
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
                 if remote {
-                    println!("{}", i18n::t(*locale, Key::GitRemoteSnapshot, &Vars::new()));
+                    print_git_cloned(*locale, &summary, &destination);
+                } else {
+                    print_git_import(*locale, &summary, &destination);
                 }
+                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+            }
+            GitAction::Clone {
+                source,
+                destination,
+                reference,
+                branch,
+                token_env,
+            } => {
+                let summary = clone_git(
+                    &source,
+                    &destination,
+                    reference.as_deref(),
+                    branch.as_deref(),
+                    &token_env,
+                )?;
+                if env_locale.is_none() {
+                    let config_path = destination.join(".volt/config.toml");
+                    if let Ok(text) = fs::read_to_string(&config_path) {
+                        if let Ok(config) = Config::parse(&text) {
+                            *locale = config.locale;
+                        }
+                    }
+                }
+                print_git_cloned(*locale, &summary, &destination);
+                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+            }
+            GitAction::Push {
+                destination,
+                source,
+                branch,
+                email,
+                token_env,
+            } => {
+                let summary = push_git(
+                    &destination,
+                    &source,
+                    branch.as_deref(),
+                    email.as_deref(),
+                    &token_env,
+                )?;
+                println!(
+                    "{}",
+                    i18n::t(
+                        *locale,
+                        Key::GitPushed,
+                        &Vars::new()
+                            .set("commits", summary.commits)
+                            .set("url", &destination)
+                            .set("branch", &summary.branch)
+                            .set("sha", volt::git::to_hex(&summary.git_sha))
+                    )
+                );
+                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
             }
             GitAction::Fetch {
                 source,

@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -1901,7 +1901,12 @@ impl Repo {
             summary.dirs += imported.iter().filter(|entry| entry.is_dir()).count();
             Self::git_materialize(&repo, &git, &imported)?;
             repo.add_all()?;
-            let neutral = Self::git_neutralize(&mut repo, &imported)?;
+            Self::git_neutralize(&mut repo, &imported)?;
+            // Restage so the commit records the metadata the platform can
+            // actually represent. On Windows that means directory modes and
+            // the executable bit from Git cannot make a fresh import dirty.
+            repo.add_all()?;
+            let neutral = repo.list_entries()?;
 
             let parents = data
                 .parents
@@ -2376,20 +2381,7 @@ impl Repo {
             } else {
                 worktree::remove(&repo.root, &abs)?;
                 let mut file = File::create(&abs)?;
-                let (length, mut reader) = git.open_blob(&entry.sha)?;
-                let mut buffer = [0u8; 64 * 1024];
-                let mut written = 0u64;
-                loop {
-                    let count = reader.read(&mut buffer)?;
-                    if count == 0 {
-                        break;
-                    }
-                    file.write_all(&buffer[..count])?;
-                    written += count as u64;
-                }
-                if written != length {
-                    return Err(Error::Git(format!("truncated Git blob for {}", entry.path)));
-                }
+                git.copy_blob_to(&entry.sha, &mut file)?;
                 file.flush()?;
                 file.sync_all()?;
                 #[cfg(unix)]

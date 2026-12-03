@@ -1970,7 +1970,6 @@ fn git_mapping_volt_id(
 
 #[test]
 fn git_export_creates_objects_refs_and_mappings() {
-    use std::io::Read;
     use volt::git::{to_hex, GitRepo};
 
     let dir = tempfile::tempdir().unwrap();
@@ -2016,9 +2015,8 @@ fn git_export_creates_objects_refs_and_mappings() {
         .find(|entry| entry.name == "data.bin")
         .expect("exported blob")
         .sha;
-    let (length, mut reader) = git.open_blob(&blob).unwrap();
     let mut bytes = Vec::new();
-    reader.read_to_end(&mut bytes).unwrap();
+    let length = git.copy_blob_to(&blob, &mut bytes).unwrap();
     assert_eq!(length, bytes.len() as u64);
     assert_eq!(bytes, b"changed payload");
     assert!(git.object_path(&blob).is_file());
@@ -2312,4 +2310,110 @@ fn nested_voltignore_can_whitelist_files_but_not_excluded_dirs() {
         .collect();
     assert!(paths.contains(&"data/keep.tmp".to_string()));
     assert!(!paths.contains(&"logs/keep.log".to_string()));
+}
+
+#[test]
+fn git_import_reads_packed_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"packed objects").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("packed source").unwrap();
+
+    let loose = dir.path().join("loose.git");
+    repo.git_export(&loose, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+
+    // file:// with CloneLocal::None forces libgit2 through the protocol path,
+    // so the clone contains a packfile instead of loose objects.
+    let url = format!("file:///{}", loose.to_string_lossy().replace('\\', "/"));
+    let packed = dir.path().join("packed.git");
+    volt::git_protocol::clone_bare(&url, &packed, None).unwrap();
+    assert!(fs::read_dir(packed.join("objects/pack"))
+        .unwrap()
+        .any(|entry| entry
+            .unwrap()
+            .path()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            == Some("pack")));
+
+    let destination = dir.path().join("imported");
+    let summary = Repo::git_import(&packed, &destination, "HEAD", Some("main"), None).unwrap();
+    assert_eq!(summary.commits, 1);
+    assert_eq!(
+        fs::read(destination.join("data.bin")).unwrap(),
+        b"packed objects"
+    );
+}
+
+#[test]
+fn git_clone_uses_protocol_and_keeps_full_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"one").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("first").unwrap();
+    fs::write(root.join("data.bin"), b"two").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("second").unwrap();
+
+    let source = dir.path().join("source.git");
+    repo.git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    let url = format!("file:///{}", source.to_string_lossy().replace('\\', "/"));
+
+    let bare = dir.path().join("cloned.git");
+    volt::git_protocol::clone_bare(&url, &bare, None).unwrap();
+    let destination = dir.path().join("cloned");
+    Repo::git_import(&bare, &destination, "HEAD", Some("main"), None).unwrap();
+
+    let cloned = Repo::discover(&destination).unwrap();
+    assert_eq!(cloned.log().unwrap().len(), 2);
+    assert_eq!(fs::read(destination.join("data.bin")).unwrap(), b"two");
+}
+
+#[test]
+fn git_push_pushes_exported_history_to_local_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"pushed").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("push me").unwrap();
+
+    let source = dir.path().join("source.git");
+    let summary = repo
+        .git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    assert_eq!(summary.commits, 1);
+
+    let remote = dir.path().join("remote.git");
+    let bare = git2::Repository::init_bare(&remote).unwrap();
+    bare.set_head("refs/heads/main").unwrap();
+    drop(bare);
+
+    volt::git_protocol::push(&source, remote.to_str().unwrap(), "main", None).unwrap();
+
+    let pushed = git2::Repository::open(&remote).unwrap();
+    let reference = pushed.find_reference("refs/heads/main").unwrap();
+    assert_eq!(
+        reference.target(),
+        Some(git2::Oid::from_bytes(&summary.git_sha).unwrap())
+    );
+}
+
+#[test]
+fn git_protocol_commands_are_in_cli() {
+    use clap::Parser;
+    use volt::cli::Cli;
+
+    assert!(Cli::try_parse_from(["volt", "git", "clone", "URL", "dest"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "git", "push", "URL"]).is_ok());
+    assert!(
+        Cli::try_parse_from(["volt", "git", "clone", "URL", "dest", "--reference", "v1"]).is_ok()
+    );
+    assert!(Cli::try_parse_from(["volt", "git", "push", "URL", "--branch", "main"]).is_ok());
 }

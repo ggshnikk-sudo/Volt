@@ -462,49 +462,57 @@ impl GitRepo {
         Err(bad(format!("Git ref {input} not found")))
     }
 
-    fn read_object(&self, sha: &Sha, expected: &str) -> Result<(u64, Box<dyn BufRead>)> {
+    /// Hand one Git object to `consume` as a bounded-memory stream.
+    fn with_object<T>(
+        &self,
+        sha: &Sha,
+        expected: &str,
+        consume: impl FnOnce(u64, &mut dyn BufRead) -> Result<T>,
+    ) -> Result<T> {
         let path = self.object_path(sha);
-        if !path.is_file() {
-            return Err(bad(format!("Git object {} not found", to_hex(sha))));
+        if path.is_file() {
+            let decoder = ZlibDecoder::new(BufReader::new(File::open(path)?));
+            let mut reader = BufReader::new(decoder);
+            let mut header = Vec::new();
+            reader.read_until(0, &mut header)?;
+            if !header.ends_with(&[0]) {
+                return Err(bad(format!("Git object {} has no header", to_hex(sha))));
+            }
+            let text = std::str::from_utf8(&header[..header.len() - 1])
+                .map_err(|_| bad(format!("Git object {} has a binary header", to_hex(sha))))?;
+            let mut parts = text.splitn(2, ' ');
+            let kind = parts
+                .next()
+                .ok_or_else(|| bad(format!("Git object {} has an empty header", to_hex(sha))))?;
+            let length_text = parts
+                .next()
+                .ok_or_else(|| bad(format!("Git object {} has no length", to_hex(sha))))?;
+            if kind != expected {
+                return Err(bad(format!(
+                    "Git object {} is {kind}, expected {expected}",
+                    to_hex(sha)
+                )));
+            }
+            let length = length_text
+                .parse::<u64>()
+                .map_err(|_| bad(format!("Git object {} has a bad length", to_hex(sha))))?;
+            return consume(length, &mut reader);
         }
-        let decoder = ZlibDecoder::new(BufReader::new(File::open(path)?));
-        let mut reader = BufReader::new(decoder);
-        let mut header = Vec::new();
-        reader.read_until(0, &mut header)?;
-        if !header.ends_with(&[0]) {
-            return Err(bad(format!("Git object {} has no header", to_hex(sha))));
-        }
-        let text = std::str::from_utf8(&header[..header.len() - 1])
-            .map_err(|_| bad(format!("Git object {} has a binary header", to_hex(sha))))?;
-        let mut parts = text.splitn(2, ' ');
-        let kind = parts
-            .next()
-            .ok_or_else(|| bad(format!("Git object {} has an empty header", to_hex(sha))))?;
-        let length_text = parts
-            .next()
-            .ok_or_else(|| bad(format!("Git object {} has no length", to_hex(sha))))?;
-        if kind != expected {
-            return Err(bad(format!(
-                "Git object {} is {kind}, expected {expected}",
-                to_hex(sha)
-            )));
-        }
-        let length = length_text
-            .parse::<u64>()
-            .map_err(|_| bad(format!("Git object {} has a bad length", to_hex(sha))))?;
-        Ok((length, Box::new(reader)))
+        crate::git_pack::with_object(&self.git_dir, sha, expected, consume)
     }
 
     fn read_small(&self, sha: &Sha, expected: &str) -> Result<Vec<u8>> {
-        let (length, mut reader) = self.read_object(sha, expected)?;
-        if length > MAX_SMALL_OBJECT {
-            return Err(bad(format!("Git {expected} object is too large")));
-        }
-        let size = usize::try_from(length)
-            .map_err(|_| bad(format!("Git {expected} object is too large")))?;
-        let mut bytes = vec![0u8; size];
-        reader.read_exact(&mut bytes)?;
-        Ok(bytes)
+        let mut bytes = Vec::new();
+        self.with_object(sha, expected, |length, reader| {
+            if length > MAX_SMALL_OBJECT {
+                return Err(bad(format!("Git {expected} object is too large")));
+            }
+            let size = usize::try_from(length)
+                .map_err(|_| bad(format!("Git {expected} object is too large")))?;
+            bytes.resize(size, 0);
+            reader.read_exact(&mut bytes)?;
+            Ok(bytes)
+        })
     }
 
     pub fn object_path(&self, sha: &Sha) -> PathBuf {
@@ -512,21 +520,31 @@ impl GitRepo {
         self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..])
     }
 
-    pub fn open_blob(&self, sha: &Sha) -> Result<(u64, Box<dyn BufRead>)> {
-        self.read_object(sha, "blob")
+    /// Stream one blob into `writer` with a fixed buffer.
+    pub fn copy_blob_to<W: Write>(&self, sha: &Sha, writer: &mut W) -> Result<u64> {
+        self.with_object(sha, "blob", |length, reader| {
+            let mut buffer = [0u8; 64 * 1024];
+            let mut written = 0u64;
+            loop {
+                let count = reader.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                writer.write_all(&buffer[..count])?;
+                written += count as u64;
+            }
+            if written != length {
+                return Err(bad("truncated Git blob object"));
+            }
+            Ok(written)
+        })
     }
 
     /// Symlink targets must stay small so Git import remains bounded-memory.
     pub fn read_blob_text(&self, sha: &Sha, limit: u64) -> Result<String> {
-        let (length, reader) = self.open_blob(sha)?;
-        if length > limit {
+        let bytes = self.read_small(sha, "blob")?;
+        if bytes.len() as u64 > limit {
             return Err(bad("Git symlink target is too large"));
-        }
-        let size = usize::try_from(length).map_err(|_| bad("Git symlink target is too large"))?;
-        let mut bytes = Vec::with_capacity(size);
-        reader.take(length).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != length {
-            return Err(bad("truncated Git blob object"));
         }
         String::from_utf8(bytes).map_err(|_| bad("non-UTF-8 Git symlink target"))
     }
@@ -598,50 +616,51 @@ impl GitRepo {
     }
 
     pub fn read_tree(&self, sha: &Sha) -> Result<Vec<TreeEntry>> {
-        let (length, reader) = self.read_object(sha, "tree")?;
-        if length > MAX_SMALL_OBJECT {
-            return Err(bad("Git tree object is too large"));
-        }
-        let mut limited = reader.take(length);
-        let mut entries = Vec::new();
-        loop {
-            let mut mode = Vec::new();
-            let count = limited.read_until(b' ', &mut mode)?;
-            if count == 0 {
-                break;
+        self.with_object(sha, "tree", |length, reader| {
+            if length > MAX_SMALL_OBJECT {
+                return Err(bad("Git tree object is too large"));
             }
-            if !mode.ends_with(b" ") {
-                return Err(bad("truncated Git tree entry"));
-            }
-            let mode_text = std::str::from_utf8(&mode[..mode.len() - 1])
-                .map_err(|_| bad("non-UTF-8 Git tree mode"))?;
-            let mode = u32::from_str_radix(mode_text, 8)
-                .map_err(|_| bad(format!("invalid Git tree mode {mode_text}")))?;
-            match mode {
-                0o40000 | 0o100644 | 0o100755 | 0o120000 => {}
-                other => {
-                    return Err(bad(format!(
-                        "unsupported Git tree mode {other:o} (submodules are not bridged)"
-                    )))
+            let mut limited = reader.take(length);
+            let mut entries = Vec::new();
+            loop {
+                let mut mode = Vec::new();
+                let count = limited.read_until(b' ', &mut mode)?;
+                if count == 0 {
+                    break;
                 }
-            }
+                if !mode.ends_with(b" ") {
+                    return Err(bad("truncated Git tree entry"));
+                }
+                let mode_text = std::str::from_utf8(&mode[..mode.len() - 1])
+                    .map_err(|_| bad("non-UTF-8 Git tree mode"))?;
+                let mode = u32::from_str_radix(mode_text, 8)
+                    .map_err(|_| bad(format!("invalid Git tree mode {mode_text}")))?;
+                match mode {
+                    0o40000 | 0o100644 | 0o100755 | 0o120000 => {}
+                    other => {
+                        return Err(bad(format!(
+                            "unsupported Git tree mode {other:o} (submodules are not bridged)"
+                        )))
+                    }
+                }
 
-            let mut name = Vec::new();
-            limited.read_until(0, &mut name)?;
-            if !name.ends_with(&[0]) {
-                return Err(bad("truncated Git tree entry name"));
+                let mut name = Vec::new();
+                limited.read_until(0, &mut name)?;
+                if !name.ends_with(&[0]) {
+                    return Err(bad("truncated Git tree entry name"));
+                }
+                name.pop();
+                let name = String::from_utf8(name)
+                    .map_err(|_| bad("non-UTF-8 Git tree entry name in lossy bridge"))?;
+                let mut sha = [0u8; 20];
+                limited.read_exact(&mut sha)?;
+                entries.push(TreeEntry { mode, name, sha });
             }
-            name.pop();
-            let name = String::from_utf8(name)
-                .map_err(|_| bad("non-UTF-8 Git tree entry name in lossy bridge"))?;
-            let mut sha = [0u8; 20];
-            limited.read_exact(&mut sha)?;
-            entries.push(TreeEntry { mode, name, sha });
-        }
-        if limited.limit() != 0 {
-            return Err(bad("truncated Git tree object"));
-        }
-        Ok(entries)
+            if limited.limit() != 0 {
+                return Err(bad("truncated Git tree object"));
+            }
+            Ok(entries)
+        })
     }
 }
 
@@ -721,10 +740,14 @@ mod tests {
             .join(&to_hex(&sha)[..2])
             .is_dir());
 
-        let (length, mut reader) = repo.open_blob(&sha).unwrap();
-        assert_eq!(length, 6);
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).unwrap();
+        let length = repo
+            .with_object(&sha, "blob", |length, reader| {
+                reader.read_to_end(&mut bytes)?;
+                Ok(length)
+            })
+            .unwrap();
+        assert_eq!(length, 6);
         assert_eq!(bytes, b"hello\n");
     }
 

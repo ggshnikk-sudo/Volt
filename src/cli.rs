@@ -378,7 +378,7 @@ pub enum GitAction {
         email: Option<String>,
     },
 
-    /// Import a local Git commit and its ancestors, or a GitHub URL snapshot.
+    /// Import a local Git repository or a GitHub URL with full history.
     Import {
         /// Local Git repository or `https://github.com/OWNER/REPO`.
         #[arg(value_name = "SOURCE")]
@@ -387,13 +387,66 @@ pub enum GitAction {
         #[arg(value_name = "DEST")]
         destination: PathBuf,
 
-        /// Git ref to import; local default is HEAD, remote default is the default branch.
+        /// Git ref to import; defaults to HEAD.
         #[arg(long, default_value = "HEAD")]
         reference: String,
 
         /// Volt branch to create; defaults to the Git branch.
         #[arg(long, value_name = "NAME")]
         branch: Option<String>,
+    },
+
+    /// Clone a Git URL with its full history into a new Volt repository.
+    Clone {
+        /// Git URL, e.g. https://github.com/OWNER/REPO.
+        #[arg(value_name = "URL")]
+        source: String,
+
+        #[arg(value_name = "DEST")]
+        destination: PathBuf,
+
+        /// Git ref to import; defaults to HEAD.
+        #[arg(long, value_name = "REF")]
+        reference: Option<String>,
+
+        /// Volt branch to create; defaults to the Git branch.
+        #[arg(long, value_name = "NAME")]
+        branch: Option<String>,
+
+        /// Environment variable holding the bearer token for private repositories.
+        #[arg(
+            long = "token-env",
+            value_name = "VAR",
+            default_value = "VOLT_BUNDLE_TOKEN"
+        )]
+        token_env: String,
+    },
+
+    /// Export Volt history and push it to a Git remote over the Git protocol.
+    Push {
+        /// Git URL or local path to push to.
+        #[arg(value_name = "URL")]
+        destination: String,
+
+        /// Volt ref, short branch name or commit prefix to export.
+        #[arg(long, default_value = "HEAD")]
+        source: String,
+
+        /// Git branch to push; defaults to the Volt branch.
+        #[arg(long, value_name = "NAME")]
+        branch: Option<String>,
+
+        /// Author email in exported Git commits (VOLT_GIT_EMAIL also works).
+        #[arg(long, value_name = "EMAIL")]
+        email: Option<String>,
+
+        /// Environment variable holding the bearer token for private remotes.
+        #[arg(
+            long = "token-env",
+            value_name = "VAR",
+            default_value = "VOLT_BUNDLE_TOKEN"
+        )]
+        token_env: String,
     },
 
     /// Fetch the latest GitHub commit snapshot into a new Volt repository.

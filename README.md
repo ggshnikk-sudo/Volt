@@ -21,7 +21,7 @@ content-defined чанки, сжимается zstd, дельты VCDIFF хра�
 - **Надёжность**: BLAKE3 на каждый чанк, `doctor`, самолечение битых/отсутствующих чанков, паки с индексом в SQL.
 - **Дельты**: VCDIFF-кэш с выбором base по сходству чанков; полные чанки всегда остаются источником истины.
 - **Перенос**: streaming bundle v1/v2, инкрементальные цепочки, шифрование, HTTP(S) push/pull, реестр копий.
-- **Мост Git**: локальный bare Git без `git2` и внешнего `git` в рантайме; SHA-1 и loose-объекты реализованы в Rust. Коммит GitHub можно скачать напрямую через `volt git fetch` и превратить в родной Volt-коммит.
+- **Мост Git**: `libgit2` через `git2` для clone/push по HTTP(S) и SSH, собственный потоковый reader для loose и packed Git-объектов. Внешний `git.exe` не нужен; `volt git fetch` остаётся legacy snapshot-загрузкой GitHub.
 - **Двуязычный CLI**: `locale = "en" | "ru"` в `.volt/config.toml`, override через `VOLT_LOCALE`.
 - **`.voltignore`**: те же правила, что у `.gitignore`, без нового синтаксиса.
 
@@ -236,10 +236,18 @@ volt commit -m "snapshot without caches"
 | `volt git export --source REF` | Источник: ref, ветка или префикс хэша; по умолчанию `HEAD`. | `volt git export out.git --source main` |
 | `volt git export --branch NAME` | Имя ветки в Git; по умолчанию имя ветки Volt. | `volt git export out.git --branch main` |
 | `volt git export --email EMAIL` | Email автора; затем `VOLT_GIT_EMAIL`, иначе `volt@localhost`. | `volt git export out.git --email me@example.com` |
-| `volt git import <SOURCE> <DEST>` | Создать новый Volt-репозиторий из локальной Git-истории или GitHub URL. | `volt git import repo.git restored` |
-| `volt git import --reference REF` | Git- ref для локального импорта; для URL — ветка, тег или SHA. | `volt git import https://github.com/OWNER/REPO restored --reference main` |
+| `volt git import <SOURCE> <DEST>` | Создать Volt-репозиторий из локального Git-пути или URL с полной историей. | `volt git import repo.git restored` |
+| `volt git import --reference REF` | Git- ref для импорта; по умолчанию `HEAD`. | `volt git import https://github.com/OWNER/REPO restored --reference main` |
 | `volt git import --branch NAME` | Имя ветки в новом Volt-репозитории. | `volt git import repo.git restored --branch main` |
-| `volt git fetch <URL> <DEST>` | Скачать последний коммит GitHub и сделать один Volt-коммит без родителей. | `volt git fetch https://github.com/BurntSushi/ripgrep ripgrep-volt` |
+| `volt git clone <URL> <DEST>` | Клонировать Git-репозиторий по протоколу Git и импортировать всю историю в Volt. | `volt git clone https://github.com/OWNER/REPO restored` |
+| `volt git clone --reference REF` | Git- ref для клона; по умолчанию `HEAD`. | `volt git clone https://github.com/OWNER/REPO restored --reference v1.2.3` |
+| `volt git clone --branch NAME` | Имя ветки в новом Volt-репозитории. | `volt git clone https://github.com/OWNER/REPO restored --branch main` |
+| `volt git push <URL>` | Экспортировать историю Volt и запушить её по протоколу Git. | `volt git push https://github.com/OWNER/REPO.git` |
+| `volt git push --source REF` | Источник: ref, ветка или префикс хэша; по умолчанию `HEAD`. | `volt git push https://github.com/OWNER/REPO.git --source main` |
+| `volt git push --branch NAME` | Имя ветки в Git; по умолчанию имя ветки Volt. | `volt git push https://github.com/OWNER/REPO.git --branch main` |
+| `volt git push --email EMAIL` | Email автора; затем `VOLT_GIT_EMAIL`, иначе `volt@localhost`. | `volt git push https://github.com/OWNER/REPO.git --email me@example.com` |
+| `volt git clone --token-env VAR` / `volt git push --token-env VAR` | Переменная с bearer-токеном; по умолчанию `VOLT_BUNDLE_TOKEN`, затем `GITHUB_TOKEN`. | `volt git clone https://github.com/OWNER/PRIVATE dest --token-env MY_TOKEN` |
+| `volt git fetch <URL> <DEST>` | Legacy-загрузка последнего коммита GitHub как одного Volt-коммита без родителей. | `volt git fetch https://github.com/BurntSushi/ripgrep ripgrep-volt` |
 | `volt git fetch --reference REF` | Ветка, тег или SHA; по умолчанию ветка репозитория по умолчанию. | `volt git fetch https://github.com/OWNER/REPO dest --reference v1.2.3` |
 | `volt git fetch --branch NAME` | Имя ветки в новом Volt-репозитории. | `volt git fetch https://github.com/OWNER/REPO dest --branch main` |
 | `volt git fetch --token-env VAR` | Переменная с токеном для приватного репозитория; по умолчанию `VOLT_BUNDLE_TOKEN`, затем `GITHUB_TOKEN`. | `volt git fetch https://github.com/OWNER/PRIVATE dest --token-env MY_TOKEN` |
@@ -248,39 +256,46 @@ volt commit -m "snapshot without caches"
 `uid/gid`, `mtime`, xattrs и `FILE_ATTRIBUTE_*` не переносятся. Volt-ID при импорте
 всегда пересчитываются в отдельном домене хэша, а Git SHA хранятся в `git_sha_map`.
 
-`volt git import <локальный путь>` импортирует всю историю предков. `volt git fetch`
-и `volt git import <GitHub URL>` читают REST API и streaming tar.gz с codeload,
-поэтому создают **один snapshot-коммит** без истории: архив GitHub не содержит
-родительских коммитов. Назначением может быть новый пустой каталог или уже
-созданный `volt init <path>` репозиторий без коммитов и файлов в worktree;
-репозиторий с историей и непустая папка не перезаписываются. Токен передаётся
-только через переменную окружения; в argv и `.volt/config.toml` он не попадает.
+`volt git import <локальный путь>` импортирует всю историю предков. `volt git clone`
+и `volt git import <URL>` клонируют репозиторий через `libgit2` (`git2`) во временный
+bare-каталог, затем импортируют всю историю в Volt. REST API и codeload в этом пути
+больше не используются. packed objects и дельта-цепочки читает собственный
+потоковый reader в `src/git_pack.rs`; `git cat-file`, `git clone` и другие внешние
+процессы не запускаются.
+
+`volt git push` экспортирует историю Volt во временный bare-репозиторий и отправляет
+ветку через `libgit2`. Для GitHub без явного токена Volt читает OS keyring, куда
+GitHub CLI складывает credential. Токен из `--token-env`, `GITHUB_TOKEN` или `GH_TOKEN`
+передаётся только через окружение и HTTP-заголовок, в argv и `.volt/config.toml` он
+не попадает. Для SSH используются `VOLT_SSH_KEY`, `VOLT_SSH_PASSPHRASE` и `SSH_AUTH_SOCK`;
+внешний `ssh.exe` не вызывается.
+
+Назначением clone/import может быть новый пустой каталог или уже созданный
+`volt init <path>` репозиторий без коммитов и файлов в worktree; репозиторий
+с историей и непустая папка не перезаписываются.
 
 ```powershell
-# Публичный репозиторий: последний коммит ветки по умолчанию
-volt git fetch https://github.com/ggshnikk-sudo/Volt volt-from-github
-cd volt-from-github
-volt status
+# Полная история Git через нативный протокол
+volt git clone https://github.com/ggshnikk-sudo/PseudoHat PseudoHatVolt
+cd PseudoHatVolt
 volt log
 
-# Конкретная ветка или тег, своя ветка Volt
-volt git fetch https://github.com/BurntSushi/ripgrep rg-snapshot --reference master --branch main
+# Конкретный ref и своя ветка Volt
+volt git clone https://github.com/OWNER/REPO restored --reference v1.2.3 --branch main
 
-# Приватный репозиторий: токен только в окружении
-$env:VOLT_BUNDLE_TOKEN = gh auth token
-volt git fetch https://github.com/OWNER/PRIVATE private-snapshot
-Remove-Item Env:VOLT_BUNDLE_TOKEN
-```
+# Приватный репозиторий: токен уже в окружении CI или в keyring GitHub CLI
+volt git clone https://github.com/OWNER/PRIVATE private-volt
 
-Пуш на GitHub делается обычным `git` поверх экспортированного bare-репозитория:
+# Явная переменная с токеном, если он не лежит в keyring
+volt git clone https://github.com/OWNER/PRIVATE private-volt --token-env MY_TOKEN
 
-```powershell
+# Публикация Volt-истории в Git
 cd my-data
-volt git export ..\my-data.git --branch main --email volt@example.test
-git -C ..\my-data.git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push https://github.com/OWNER/REPO.git HEAD:refs/heads/main
+volt git push https://github.com/OWNER/REPO.git --branch main --email volt@example.test
 ```
 
-Токен берётся из `gh` keyring, в argv и файлы не попадает.
+`volt git fetch` оставлен для обратной совместимости. Он по-прежнему читает GitHub
+REST и создаёт один snapshot-коммит без родителей из Git.
 
 ---
 
@@ -399,10 +414,9 @@ Bundle OK: 4 entry/entries, 1.2 MiB
 PS> volt git export ..\demo.git --branch main --email volt@example.test
 Exported 2 commit(s) to Git at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\demo.git on main (151bd2761e2dfae3c520e96254468b76233a8623).
 Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
-PS> git -C ..\demo.git fsck --strict
-PS> git -C ..\demo.git log --oneline --decorate --all
-151bd27 (HEAD -> main) add Volt demo note
-780e8af ripgrep snapshot for Volt demo
+PS> volt git import ..\demo.git demo-roundtrip
+Imported 2 commit(s) from Git 151bd2761e2dfae3c520e96254468b76233a8623 into a new Volt repository at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\demo-roundtrip.
+Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
 ```
 
 Что здесь видно:
@@ -412,11 +426,11 @@ PS> git -C ..\demo.git log --oneline --decorate --all
 - `doctor` проверяет все 210 чанков по BLAKE3;
 - `gc` превращает их в один пак без потери проверяемости;
 - bundle укладывается в 1.2 МиБ и проходит верификацию;
-- повторный Git-экспорт даёт стандартный bare Git, который принимает внешний `git fsck`.
+- `volt git import` читает экспортированный bare Git обратно в Volt без внешнего `git`.
 
-### Живая проверка: GitHub → Volt без внешнего `git`
+### Legacy-проверка: GitHub → Volt без внешнего `git`
 
-Отдельно проверяется новый путь `volt git fetch`: Volt сам запрашивает GitHub REST,
+Отдельно проверяется путь `volt git fetch`: Volt сам запрашивает GitHub REST,
 читает streaming tar.gz и собирает родной коммит. Реальный вывод после релиза `v0.1.2`
 с уже инициализированным пустым репозиторием:
 
@@ -464,6 +478,14 @@ Working tree clean.
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
+### v0.1.4 (подготовка)
+
+- `volt git clone <URL> <DEST>` клонирует репозиторий по Git-протоколу и импортирует всю историю в Volt.
+- `volt git push <URL>` экспортирует Volt-историю во временный bare Git и пушит ветку по Git-протоколу.
+- `volt git import <URL>` теперь тоже использует Git-протокол и полную историю, не REST snapshot.
+- Packed objects и delta-цепочки читает собственный Rust-reader; внешний `git` не требуется ни для clone/push, ни для импорта.
+- SHA256 релизных артефактов v0.1.4 будут добавлены после публикации GitHub Release.
+
 Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
 экспортируются через `volt git export`, а для публикации используется обычный
 Git-транспорт. CI не заменяет Volt — он только строит установщики из экспортированного
@@ -476,8 +498,8 @@ Git-транспорт. CI не заменяет Volt — он только ст
 - Device/FIFO не поддерживаются: явная ошибка с подсказкой.
 - Mtime симлинков не хранится — API не позволяет его восстановить.
 - `.gitignore` не читается напрямую: Volt использует `.voltignore` с тем же синтаксисом; submodule — вне области v1.
-- Git-мост не поддерживает packed objects, annotated tags и submodules; не-UTF-8 имена в tree отклоняются.
-- Удалённый `git fetch` работает только с GitHub и импортирует один snapshot без истории.
+- Git-мост не поддерживает annotated tags и submodules; packed objects читаются встроенным Rust-reader, не-UTF-8 имена в tree отклоняются.
+- Удалённый `git fetch` работает только с GitHub и импортирует один snapshot без истории; для полной истории используйте `volt git clone`.
 - Полная кросс-проверка Android заблокирована отсутствующим Android clang для `zstd-sys`.
 
 ---
@@ -486,7 +508,8 @@ Git-транспорт. CI не заменяет Volt — он только ст
 
 Rust 1.85+, `fastcdc` v2020, `blake3`, `zstd`, `oxidelta` (VCDIFF),
 `rusqlite` (bundled SQLite, WAL), `rayon`, `crossbeam-channel`, `clap`, `argon2`,
-`chacha20poly1305`, `ureq`, `flate2` (loose Git-объекты и streaming tar.gz),
-`tar`, `serde_json` (GitHub REST). `memmap2` не используется.
+`chacha20poly1305`, `ureq`, `flate2` (Git-объекты и streaming tar.gz),
+`tar`, `serde_json` (GitHub REST), `git2`/`libgit2` (Git-транспорт),
+`keyring` (credential из OS keyring). Внешний `git` не вызывается; `memmap2` не используется.
 
 Лицензия: MIT OR Apache-2.0. Смотри [LICENSE-MIT](LICENSE-MIT) и `Cargo.toml`.

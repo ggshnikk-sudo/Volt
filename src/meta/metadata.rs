@@ -98,7 +98,11 @@ fn platform_fields(metadata: &Metadata) -> (u32, Option<i64>, Option<i64>, i64) 
 fn platform_fields(metadata: &Metadata) -> (u32, Option<i64>, Option<i64>, i64) {
     use std::time::UNIX_EPOCH;
 
-    let mode = if metadata.permissions().readonly() {
+    let mode = if metadata.file_type().is_symlink() {
+        0o120_777
+    } else if metadata.is_dir() {
+        0o040_755
+    } else if metadata.permissions().readonly() {
         0o100_444
     } else {
         0o100_644

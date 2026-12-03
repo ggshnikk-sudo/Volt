@@ -162,6 +162,8 @@ pub enum Key {
     HintBundle,
     GitExported,
     GitImported,
+    GitCloned,
+    GitPushed,
     GitLossy,
     GitRemoteSnapshot,
     GitError,
@@ -658,6 +660,18 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::Ru, Key::GitImported) => {
             "Импортировано коммитов: {commits} из Git {sha} в новый репозиторий Volt {path}."
         }
+        (Locale::En, Key::GitCloned) => {
+            "Cloned {commits} commit(s) over the Git protocol; Volt repository at {path} ({sha})."
+        }
+        (Locale::Ru, Key::GitCloned) => {
+            "Клонировано коммитов по протоколу Git: {commits}; репозиторий Volt {path} ({sha})."
+        }
+        (Locale::En, Key::GitPushed) => {
+            "Pushed {commits} commit(s) to {url} on {branch} ({sha})."
+        }
+        (Locale::Ru, Key::GitPushed) => {
+            "Отправлено коммитов: {commits} в {url}, ветка {branch} ({sha})."
+        }
         (Locale::En, Key::GitLossy) => {
             "Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved."
         }
@@ -673,10 +687,10 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::En, Key::GitError) => "Git bridge error: {message}",
         (Locale::Ru, Key::GitError) => "ошибка моста Git: {message}",
         (Locale::En, Key::HintGit) => {
-            "Run `volt git export <DEST>` inside a Volt repo, `volt git import <SOURCE> <DEST>` from a local Git repo or GitHub URL, or `volt git fetch <URL> <DEST>` for the latest GitHub commit."
+            "Run `volt git clone <URL> <DEST>` for full Git history, `volt git push <URL>` from a Volt repo, or `volt git export <DEST>` / `volt git import <SOURCE> <DEST>` for local bridges. `volt git fetch <URL> <DEST>` stays snapshot-only."
         }
         (Locale::Ru, Key::HintGit) => {
-            "Выполните `volt git export <DEST>` внутри репозитория Volt, `volt git import <SOURCE> <DEST>` из локального Git-репозитория или GitHub URL либо `volt git fetch <URL> <DEST>` для последнего коммита GitHub."
+            "Для полной истории Git используйте `volt git clone <URL> <DEST>`, для публикации — `volt git push <URL>` из репозитория Volt. Локальный мост: `volt git export <DEST>` и `volt git import <SOURCE> <DEST>`. `volt git fetch <URL> <DEST>` остаётся snapshot-загрузкой."
         }
     }
 }
