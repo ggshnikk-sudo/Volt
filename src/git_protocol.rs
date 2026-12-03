@@ -60,13 +60,15 @@ fn github_cli_user() -> Option<String> {
     None
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 fn keyring_token(user: Option<&str>) -> Option<String> {
     let user = user.unwrap_or("");
+    // Git Credential Manager holds the token that `git` itself would use, so
+    // prefer it over GitHub CLI targets that may belong to an older login.
     let targets = [
+        "git:https://github.com".to_string(),
         format!("gh:github.com:{user}"),
         "gh:github.com:".to_string(),
-        "git:https://github.com".to_string(),
     ];
     for target in targets {
         if let Ok(entry) = keyring::Entry::new_with_target(&target, "gh:github.com", user) {
@@ -74,6 +76,23 @@ fn keyring_token(user: Option<&str>) -> Option<String> {
                 if !password.is_empty() {
                     return Some(password);
                 }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn keyring_token(user: Option<&str>) -> Option<String> {
+    let user = user.unwrap_or("");
+    let entries = [
+        keyring::Entry::new("gh:github.com", user).ok(),
+        keyring::Entry::new("git:https://github.com", user).ok(),
+    ];
+    for entry in entries.into_iter().flatten() {
+        if let Ok(password) = entry.get_password() {
+            if !password.is_empty() {
+                return Some(password);
             }
         }
     }
