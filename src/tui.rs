@@ -199,7 +199,7 @@ fn text(locale: Locale) -> UiText {
             repo: "Репозиторий",
             branch: "Ветка",
             help_title: "Клавиши",
-            help_body: "Tab/Shift+Tab или h/l — вкладки\nj/k или стрелки — прокрутка\nr — обновить данные\na — добавить всё в индекс\nc — коммит с сообщением\nb — создать ветку\n? — помощь\nq или Esc — выход\n\nTUI читает ~/.voltconfig/config.toml.\nИзменения конфига подхватываются автоматически.",
+            help_body: "Tab/Shift+Tab или h/l — вкладки\nj/k или стрелки — прокрутка\nr — обновить данные\na — добавить всё в индекс\nc — коммит с сообщением\nb — создать ветку\n? — помощь\nq или Esc — выход\n\nГорячие клавиши работают в любой раскладке.\nTUI читает ~/.voltconfig/config.toml.\nИзменения конфига подхватываются автоматически.",
         },
         Locale::En => UiText {
             app: "Volt",
@@ -237,7 +237,7 @@ fn text(locale: Locale) -> UiText {
             repo: "Repo",
             branch: "Branch",
             help_title: "Keys",
-            help_body: "Tab/Shift+Tab or h/l - switch tabs\nj/k or arrows - scroll\nr - refresh data\na - add all to index\nc - commit with a message\nb - create a branch\n? - help\nq or Esc - quit\n\nTUI reads ~/.voltconfig/config.toml.\nConfig changes are picked up automatically.",
+            help_body: "Tab/Shift+Tab or h/l - switch tabs\nj/k or arrows - scroll\nr - refresh data\na - add all to index\nc - commit with a message\nb - create a branch\n? - help\nq or Esc - quit\n\nShortcuts work with any keyboard layout.\nTUI reads ~/.voltconfig/config.toml.\nConfig changes are picked up automatically.",
         },
     }
 }
@@ -507,6 +507,117 @@ pub fn run_tui(start: &Path) -> crate::error::Result<()> {
     result
 }
 
+/// Map a typed character to the Latin key it sits on in the standard Russian
+/// ЙЦУКЕН layout, so shortcuts keep working when the layout is not Latin.
+fn cyrillic_shortcut(c: char) -> Option<char> {
+    const LOWER: &[(char, char)] = &[
+        ('й', 'q'),
+        ('ц', 'w'),
+        ('у', 'e'),
+        ('к', 'r'),
+        ('е', 't'),
+        ('н', 'y'),
+        ('г', 'u'),
+        ('ш', 'i'),
+        ('щ', 'o'),
+        ('з', 'p'),
+        ('х', '['),
+        ('ъ', ']'),
+        ('ф', 'a'),
+        ('ы', 's'),
+        ('в', 'd'),
+        ('а', 'f'),
+        ('п', 'g'),
+        ('р', 'h'),
+        ('о', 'j'),
+        ('л', 'k'),
+        ('д', 'l'),
+        ('ж', ';'),
+        ('э', '\''),
+        ('я', 'z'),
+        ('ч', 'x'),
+        ('с', 'c'),
+        ('м', 'v'),
+        ('и', 'b'),
+        ('т', 'n'),
+        ('ь', 'm'),
+        ('б', ','),
+        ('ю', '.'),
+    ];
+    let lower = c.to_lowercase().next()?;
+    let mapped = LOWER
+        .iter()
+        .find(|(from, _)| *from == lower)
+        .map(|(_, to)| *to)?;
+    if c.is_uppercase() {
+        Some(mapped.to_ascii_uppercase())
+    } else {
+        Some(mapped)
+    }
+}
+
+/// Ask Windows which virtual key produced this character in the active layout.
+/// Cyrillic letters are handled by [`cyrillic_shortcut`]; this covers other
+/// non-Latin layouts (Greek, Hebrew, ...) and anything else Windows can map.
+#[cfg(windows)]
+fn windows_shortcut(c: char) -> Option<char> {
+    let cp = u32::from(c);
+    if cp > 0xFFFF {
+        return None;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyboardLayout(id_thread: u32) -> *mut std::ffi::c_void;
+        fn VkKeyScanExW(ch: u16, dwhkl: *mut std::ffi::c_void) -> i16;
+    }
+
+    // SAFETY: both calls are read-only queries; the layout handle comes from
+    // the current thread and the character fits in a single UTF-16 unit.
+    unsafe {
+        let layout = GetKeyboardLayout(0);
+        let scan = VkKeyScanExW(cp as u16, layout);
+        if scan == -1 {
+            return None;
+        }
+        let scan = scan as u16;
+        let vk = (scan & 0xFF) as u8;
+        if !vk.is_ascii_uppercase() {
+            return None;
+        }
+        let letter = (b'a' + (vk - b'A')) as char;
+        let shifted = scan & 0x0100 != 0;
+        Some(if shifted {
+            letter.to_ascii_uppercase()
+        } else {
+            letter
+        })
+    }
+}
+
+fn normalize_shortcut_char(c: char) -> char {
+    if let Some(mapped) = cyrillic_shortcut(c) {
+        return mapped;
+    }
+    #[cfg(windows)]
+    if !c.is_ascii() {
+        if let Some(mapped) = windows_shortcut(c) {
+            return mapped;
+        }
+    }
+    c
+}
+
+/// Translate a key press into the Latin shortcut it represents on the
+/// physical keyboard. Prompt text is left untouched; this is only used to
+/// decide which action a key triggers.
+fn normalize_shortcut(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::Char(c) => KeyCode::Char(normalize_shortcut_char(c)),
+        other => other,
+    }
+}
+
 fn run_loop(
     terminal: &mut ratatui::Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
@@ -536,8 +647,10 @@ fn run_loop(
             continue;
         }
 
+        let shortcut = normalize_shortcut(key.code);
+
         if app.show_help {
-            match key.code {
+            match shortcut {
                 KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter => app.show_help = false,
                 KeyCode::Char('q') => break,
                 _ => {}
@@ -546,32 +659,33 @@ fn run_loop(
         }
 
         if app.prompt.is_some() {
-            match key.code {
-                KeyCode::Esc => app.prompt = None,
-                KeyCode::Enter => app.submit_prompt(),
-                KeyCode::Backspace => {
-                    if let Some(prompt) = app.prompt.as_mut() {
-                        prompt.value.pop();
+            if shortcut == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                app.prompt = None;
+            } else {
+                match key.code {
+                    KeyCode::Esc => app.prompt = None,
+                    KeyCode::Enter => app.submit_prompt(),
+                    KeyCode::Backspace => {
+                        if let Some(prompt) = app.prompt.as_mut() {
+                            prompt.value.pop();
+                        }
                     }
-                }
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    app.prompt = None
-                }
-                KeyCode::Char(c) => {
-                    if let Some(prompt) = app.prompt.as_mut() {
-                        prompt.value.push(c);
+                    KeyCode::Char(c) => {
+                        if let Some(prompt) = app.prompt.as_mut() {
+                            prompt.value.push(c);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
             continue;
         }
 
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if shortcut == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             break;
         }
 
-        match key.code {
+        match shortcut {
             KeyCode::Char('q') | KeyCode::Esc => break,
             KeyCode::Char('r') => app.refresh(),
             KeyCode::Char('a') => app.add_all(),
@@ -1189,5 +1303,37 @@ mod tests {
         let mut app = app(Locale::En);
         app.cfg.ui.theme = "volt-light".to_string();
         assert!(screen(&app).contains("Status"));
+    }
+
+    #[test]
+    fn shortcuts_survive_russian_layout() {
+        let cases = [
+            ('ф', 'a'),
+            ('с', 'c'),
+            ('и', 'b'),
+            ('к', 'r'),
+            ('п', 'g'),
+            ('П', 'G'),
+            ('й', 'q'),
+            ('р', 'h'),
+            ('о', 'j'),
+            ('л', 'k'),
+            ('я', 'z'),
+            ('?', '?'),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_shortcut_char(input),
+                expected,
+                "layout shortcut for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalizes_full_key_codes_not_prompt_text() {
+        assert_eq!(normalize_shortcut(KeyCode::Char('с')), KeyCode::Char('c'));
+        assert_eq!(normalize_shortcut(KeyCode::Enter), KeyCode::Enter);
+        assert_eq!(normalize_shortcut(KeyCode::Char('q')), KeyCode::Char('q'));
     }
 }
