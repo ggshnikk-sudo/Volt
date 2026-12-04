@@ -2312,6 +2312,15 @@ fn nested_voltignore_can_whitelist_files_but_not_excluded_dirs() {
     assert!(!paths.contains(&"logs/keep.log".to_string()));
 }
 
+fn git_file_url(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        format!("file:///{path}")
+    } else {
+        format!("file://{path}")
+    }
+}
+
 #[test]
 fn git_import_reads_packed_objects() {
     let dir = tempfile::tempdir().unwrap();
@@ -2327,7 +2336,7 @@ fn git_import_reads_packed_objects() {
 
     // file:// with CloneLocal::None forces libgit2 through the protocol path,
     // so the clone contains a packfile instead of loose objects.
-    let url = format!("file:///{}", loose.to_string_lossy().replace('\\', "/"));
+    let url = git_file_url(&loose);
     let packed = dir.path().join("packed.git");
     volt::git_protocol::clone_bare(&url, &packed, None).unwrap();
     assert!(fs::read_dir(packed.join("objects/pack"))
@@ -2363,7 +2372,7 @@ fn git_clone_uses_protocol_and_keeps_full_history() {
     let source = dir.path().join("source.git");
     repo.git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
         .unwrap();
-    let url = format!("file:///{}", source.to_string_lossy().replace('\\', "/"));
+    let url = git_file_url(&source);
 
     let bare = dir.path().join("cloned.git");
     volt::git_protocol::clone_bare(&url, &bare, None).unwrap();

@@ -117,7 +117,7 @@ pub fn is_remote_url(source: &str) -> bool {
     if http_location(source).is_some() {
         return true;
     }
-    if ["ssh://", "git://", "git+ssh://", "ssh+git://"]
+    if ["ssh://", "git://", "git+ssh://", "ssh+git://", "file://"]
         .iter()
         .any(|prefix| source.starts_with(prefix))
     {
@@ -296,17 +296,11 @@ mod tests {
             "ssh://git@example.test/team/repo.git",
             "git://example.test/repo.git",
             "git@example.test:team/repo.git",
+            "file:///tmp/repo.git",
         ] {
             assert!(is_remote_url(remote), "{remote}");
         }
-        for local in [
-            "repo.git",
-            "./repo",
-            "../repo",
-            "C:\\src\\repo",
-            "C:repo",
-            "file:///tmp/repo.git",
-        ] {
+        for local in ["repo.git", "./repo", "../repo", "C:\\src\\repo", "C:repo"] {
             assert!(!is_remote_url(local), "{local}");
         }
     }
