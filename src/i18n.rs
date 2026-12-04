@@ -168,6 +168,19 @@ pub enum Key {
     GitRemoteSnapshot,
     GitError,
     HintGit,
+    ConfigShown,
+    ConfigCreated,
+    ConfigSet,
+    ConfigInvalid,
+    ProgressAdd,
+    ProgressCommit,
+    ProgressGitExport,
+    ProgressGitImport,
+    ProgressGitPush,
+    ProgressDoctor,
+    ProgressGc,
+    ProgressBundle,
+    Done,
 }
 
 #[derive(Debug, Default)]
@@ -692,6 +705,32 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::Ru, Key::HintGit) => {
             "Для полной истории Git используйте `volt git clone <URL> <DEST>`, для публикации — `volt git push <URL>` из репозитория Volt. Локальный мост: `volt git export <DEST>` и `volt git import <SOURCE> <DEST>`. `volt git fetch <URL> <DEST>` остаётся snapshot-загрузкой."
         }
+        (Locale::En, Key::ConfigShown) => "Global config: {path}",
+        (Locale::Ru, Key::ConfigShown) => "Глобальный конфиг: {path}",
+        (Locale::En, Key::ConfigCreated) => "Created global config: {path}",
+        (Locale::Ru, Key::ConfigCreated) => "Создан глобальный конфиг: {path}",
+        (Locale::En, Key::ConfigSet) => "Set {key} = {value} in {path}",
+        (Locale::Ru, Key::ConfigSet) => "Установлено {key} = {value} в {path}",
+        (Locale::En, Key::ConfigInvalid) => "invalid global config: {message}",
+        (Locale::Ru, Key::ConfigInvalid) => "некорректный глобальный конфиг: {message}",
+        (Locale::En, Key::ProgressAdd) => "Reading and chunking files",
+        (Locale::Ru, Key::ProgressAdd) => "Чтение и чанкование файлов",
+        (Locale::En, Key::ProgressCommit) => "Freezing index",
+        (Locale::Ru, Key::ProgressCommit) => "Фиксация индекса",
+        (Locale::En, Key::ProgressGitExport) => "Exporting Volt history to Git",
+        (Locale::Ru, Key::ProgressGitExport) => "Экспорт истории Volt в Git",
+        (Locale::En, Key::ProgressGitImport) => "Importing Git history",
+        (Locale::Ru, Key::ProgressGitImport) => "Импорт истории Git",
+        (Locale::En, Key::ProgressGitPush) => "Pushing Git history",
+        (Locale::Ru, Key::ProgressGitPush) => "Отправка истории Git",
+        (Locale::En, Key::ProgressDoctor) => "Checking stored chunks",
+        (Locale::Ru, Key::ProgressDoctor) => "Проверка чанков",
+        (Locale::En, Key::ProgressGc) => "Packing loose chunks",
+        (Locale::Ru, Key::ProgressGc) => "Упаковка чанков",
+        (Locale::En, Key::ProgressBundle) => "Writing bundle",
+        (Locale::Ru, Key::ProgressBundle) => "Запись bundle",
+        (Locale::En, Key::Done) => "done",
+        (Locale::Ru, Key::Done) => "готово",
     }
 }
 

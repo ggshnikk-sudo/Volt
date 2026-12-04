@@ -159,6 +159,10 @@ volt commit -m "snapshot without caches"
 | `volt log` | История коммитов, новые первыми. | `volt log` |
 | `volt ls-files` | Список путей с сохранёнными метаданными. | `volt ls-files` |
 | `volt hash <PATH>` | ID файла и число чанков без добавления. | `volt hash big.bin` |
+| `volt tui [PATH]` | Открыть терминальный мини-IDE Volt. | `volt tui` |
+| `volt config show` | Показать глобальный `~/.voltconfig/config.toml`. | `volt config show` |
+| `volt config init` | Создать глобальный конфиг с настройками по умолчанию. | `volt config init` |
+| `volt config set <KEY> <VALUE>` | Изменить одну настройку глобального конфига. | `volt config set locale ru` |
 
 ### Ветки, слияние, восстановление
 
@@ -453,6 +457,55 @@ Working tree clean.
 
 ---
 
+## TUI и глобальный конфиг
+
+`volt tui` открывает мини-IDE в терминале: вкладки `Статус`, `Журнал`, `Ветки` и `Файлы`,
+строку репозитория/ветки, справку по клавишам и живую тему. В TUI можно:
+
+- `a` — добавить всё в индекс;
+- `c` — закоммитить с сообщением;
+- `b` — создать ветку;
+- `r` — обновить данные, `?` — помощь, `q`/`Esc` — выход;
+- `Tab`/`Shift+Tab`, `h`/`l` или `1`–`4` — переключение вкладок;
+- `j`/`k` или стрелки — прокрутка.
+
+TUI читает глобальный конфиг `~/.voltconfig/config.toml` и подписывается на изменения файла:
+если сохранить конфиг во время работы, тема, язык, звуки и прогресс подхватятся без перезапуска.
+Язык определяется так: `VOLT_LOCALE` → глобальный конфиг → конфиг репозитория → `en`.
+Невалидный или отсутствующий `locale` всегда даёт английский.
+
+```toml
+locale = "ru"
+
+[ui]
+theme = "volt-dark" # или "volt-light"
+show_help = true
+
+[sounds]
+enabled = false
+volume = 60
+on_success = true
+on_error = true
+
+[progress]
+enabled = true
+```
+
+`volt config set` меняет значения без ручного редактирования:
+
+```powershell
+volt config set locale ru
+volt config set ui.theme volt-light
+volt config set sounds.enabled true
+volt config set sounds.volume 40
+volt config set progress.enabled false
+```
+
+Звук — это терминальный bell (`\x07`), поэтому итоговая громкость зависит от терминала.
+Долгие операции (`add`, `commit`, `doctor`, `gc`, bundle и Git-мост) показывают живой
+спиннер, если `progress.enabled = true`. На Windows Volt также отключает QuickEdit/Insert
+у консольного ввода, чтобы клик мышью не оставлял команду «висеть» до нажатия Enter.
+
 ## Как устроено
 
 1. **Chunking.** `fastcdc` v2020 (`FastCDC`/`StreamCDC`), минимум 256 КиБ, средний 1 МиБ, максимум 4 МиБ. Границы зависят от байтов, а не от позиции.
@@ -481,6 +534,15 @@ Working tree clean.
 и `Volt-x86_64.AppImage` (7.0 МиБ, SHA256 `284e7487941f71ddecea714ba04869f903469cdfed3d93ab330a930dd3f46db2`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+
+### v0.2.0
+
+- Добавлен `volt tui`: ratatui/crossterm мини-IDE с вкладками статуса, журнала, веток и файлов, действиями `add`/`commit`/`branch`, справкой и цветными темами.
+- Глобальный конфиг `~/.voltconfig/config.toml`: язык, тема, звуки и прогресс. TUI подхватывает изменения конфига на лету через `notify`.
+- `volt config show|init|set` для управления глобальными настройками без ручного TOML.
+- Живые спиннеры `indicatif` у длительных команд; звуковые уведомления по успеху/ошибке.
+- На Windows отключаются QuickEdit и Insert у консольного ввода: клик мышью больше не заставляет команду ждать Enter.
+- Язык CLI/TUI: `VOLT_LOCALE` → глобальный конфиг → конфиг репозитория → `en`; невалидный `locale` даёт `en`.
 
 ### v0.1.5
 

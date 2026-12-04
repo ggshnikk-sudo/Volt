@@ -137,10 +137,41 @@ pub enum Command {
         action: BundleAction,
     },
 
+    /// Open the Volt mini-IDE (terminal UI).
+    Tui {
+        /// Start in this directory instead of the current one.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
+
+    /// Show or edit the global ~/.voltconfig/config.toml.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+
     /// Optional lossy bridge between Volt and Git repositories.
     Git {
         #[command(subcommand)]
         action: GitAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print the effective global config and its source.
+    Show,
+
+    /// Create ~/.voltconfig/config.toml with defaults if it is missing.
+    Init,
+
+    /// Change one setting in the global config.
+    Set {
+        /// Setting name, e.g. locale, ui.theme, sounds.enabled, sounds.volume, progress.enabled.
+        key: String,
+
+        /// New value.
+        value: String,
     },
 }
 

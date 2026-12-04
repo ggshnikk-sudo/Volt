@@ -4,10 +4,11 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
-use volt::cli::{BundleAction, Cli, Command, GitAction, RegistryAction};
+use volt::cli::{BundleAction, Cli, Command, ConfigAction, GitAction, RegistryAction};
 use volt::config::Config;
 use volt::error::{Error, Result};
 use volt::git_protocol;
+use volt::global_config::GlobalConfig;
 use volt::hash::{self, Hash};
 use volt::history::{Change, ChangeKind};
 use volt::i18n::{self, Key, Locale, Vars};
@@ -18,6 +19,7 @@ use volt::repo::{
 use volt::store::bundle::BundleReport;
 use volt::store::registry::{self, ListedEntry, RegistryEntry};
 use volt::store::transfer::{self, TransferReport};
+use volt::ux;
 
 fn short_id(id: Option<Hash>) -> String {
     id.map(|hash| hash::to_hex(&hash[..8]))
@@ -391,34 +393,110 @@ fn print_apply(locale: Locale, applied: &ApplySummary) {
     }
 }
 
+fn parse_bool(value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(Error::Config(format!(
+            "expected a boolean (true/false), got {other:?}"
+        ))),
+    }
+}
+
+fn apply_global_setting(
+    cfg: &mut GlobalConfig,
+    key: &str,
+    value: &str,
+    locale: Locale,
+) -> Result<()> {
+    match key {
+        "locale" => {
+            cfg.locale = match value.trim().to_ascii_lowercase().as_str() {
+                "en" | "english" => Locale::En,
+                "ru" | "russian" | "русский" => Locale::Ru,
+                other => {
+                    return Err(Error::Config(format!(
+                        "unknown locale {other:?}; use en or ru"
+                    )));
+                }
+            };
+        }
+        "ui.theme" => {
+            cfg.ui.theme = value.trim().to_string();
+        }
+        "ui.show_help" => cfg.ui.show_help = parse_bool(value)?,
+        "sounds.enabled" => cfg.sounds.enabled = parse_bool(value)?,
+        "sounds.on_success" => cfg.sounds.on_success = parse_bool(value)?,
+        "sounds.on_error" => cfg.sounds.on_error = parse_bool(value)?,
+        "progress.enabled" => cfg.progress.enabled = parse_bool(value)?,
+        "sounds.volume" => {
+            cfg.sounds.volume = value.trim().parse::<u8>().map_err(|_| {
+                Error::Config("sounds.volume must be an integer 0..=100".to_string())
+            })?;
+        }
+        other => {
+            return Err(Error::Config(format!(
+                "unknown setting {other:?}; try locale, ui.theme, ui.show_help, sounds.enabled, sounds.volume, progress.enabled"
+            )));
+        }
+    }
+    cfg.validate().map_err(|message| {
+        Error::Config(i18n::t(
+            locale,
+            Key::ConfigInvalid,
+            &Vars::new().set("message", message),
+        ))
+    })
+}
+
 fn main() -> ExitCode {
+    ux::setup_console();
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
 
     let env_locale = Locale::from_env();
-    let mut locale = env_locale.unwrap_or_default();
+    let global_cfg = GlobalConfig::load();
+    // Only an existing, valid global config counts as an explicit choice. A missing
+    // or broken file must not hide a per-repository locale.
+    let global_locale = GlobalConfig::load_checked().ok().map(|cfg| cfg.locale);
+    let mut locale = env_locale.or(global_locale).unwrap_or_default();
     let cli = Cli::parse();
 
-    match run(cli, env_locale, &mut locale) {
-        Ok(()) => ExitCode::SUCCESS,
+    match run(cli, env_locale, global_locale, &mut locale, &global_cfg) {
+        Ok(()) => {
+            ux::notify_sound(&global_cfg, true);
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("volt: {}", i18n::format_error(&error, locale));
             if let Some(hint) = i18n::format_hint(&error, locale) {
                 eprintln!("hint: {hint}");
             }
+            ux::notify_sound(&global_cfg, false);
             ExitCode::FAILURE
         }
     }
 }
 
-fn apply_repo_locale(repo: &Repo, env_override: Option<Locale>, locale: &mut Locale) {
-    if env_override.is_none() {
+fn apply_repo_locale(
+    repo: &Repo,
+    env_override: Option<Locale>,
+    global_override: Option<Locale>,
+    locale: &mut Locale,
+) {
+    if env_override.is_none() && global_override.is_none() {
         *locale = repo.locale();
     }
 }
 
-fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> {
+fn run(
+    cli: Cli,
+    env_locale: Option<Locale>,
+    global_locale: Option<Locale>,
+    locale: &mut Locale,
+    global_cfg: &GlobalConfig,
+) -> Result<()> {
     if cli.verbose {
         tracing::debug!("verbose output enabled");
     }
@@ -450,12 +528,17 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Add { all, paths } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
+            let progress = ux::TaskProgress::start(
+                global_cfg,
+                i18n::t(*locale, Key::ProgressAdd, &Vars::new()),
+            );
             let summary = if all {
                 repo.add_all()?
             } else {
                 repo.add(&paths)?
             };
+            progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
             println!(
                 "{}",
                 i18n::t(
@@ -536,8 +619,13 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Commit { message } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
+            let progress = ux::TaskProgress::start(
+                global_cfg,
+                i18n::t(*locale, Key::ProgressCommit, &Vars::new()),
+            );
             let commit = repo.commit(&message)?;
+            progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
             println!(
                 "{}",
                 i18n::t(
@@ -552,7 +640,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Status => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let report = repo.status()?;
             if !report.conflicts.is_empty() {
                 println!("{}", i18n::t(*locale, Key::ConflictsHeading, &Vars::new()));
@@ -574,7 +662,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Diff { staged } => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let changes = repo.diff(staged)?;
             if changes.is_empty() {
                 println!("{}", i18n::t(*locale, Key::DiffNoChanges, &Vars::new()));
@@ -586,7 +674,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Log => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let commits = repo.log()?;
             if commits.is_empty() {
                 println!("{}", i18n::t(*locale, Key::NoCommits, &Vars::new()));
@@ -609,7 +697,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Branch { delete, name } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             if delete {
                 let name = name.ok_or_else(|| {
                     volt::error::Error::Config("branch --delete needs a name".to_string())
@@ -650,7 +738,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Checkout { branch } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let result = repo.checkout(&branch)?;
             println!(
                 "{}",
@@ -674,7 +762,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
             write_stages,
         } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
 
             if abort && continue_ {
                 return Err(volt::error::Error::Config(
@@ -794,7 +882,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Conflicts => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let conflicts = repo.conflicts()?;
             if conflicts.is_empty() {
                 println!("{}", i18n::t(*locale, Key::ConflictsNone, &Vars::new()));
@@ -812,7 +900,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
             paths,
         } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             if ours == theirs {
                 return Err(volt::error::Error::ResolveSide);
             }
@@ -858,7 +946,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
             paths,
         } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let result = repo.restore(&source, &paths, force)?;
             println!(
                 "{}",
@@ -875,7 +963,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::LsFiles => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             println!("{}", i18n::t(*locale, Key::LsHeader, &Vars::new()));
             for entry in repo.list_entries()? {
                 let id = entry
@@ -891,7 +979,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Hash { path } => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
             let (id, chunks, size) = repo.inspect_file(&path)?;
             println!(
                 "{}",
@@ -907,8 +995,13 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Doctor => {
             let repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
+            let progress = ux::TaskProgress::start(
+                global_cfg,
+                i18n::t(*locale, Key::ProgressDoctor, &Vars::new()),
+            );
             let report = repo.doctor()?;
+            progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
             println!(
                 "{}",
                 i18n::t(
@@ -934,8 +1027,13 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
         }
         Command::Gc => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
-            apply_repo_locale(&repo, env_locale, locale);
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
+            let progress = ux::TaskProgress::start(
+                global_cfg,
+                i18n::t(*locale, Key::ProgressGc, &Vars::new()),
+            );
             let report = repo.gc()?;
+            progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
             if report.packs == 0 {
                 println!("{}", i18n::t(*locale, Key::NoLoose, &Vars::new()));
             } else {
@@ -961,7 +1059,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 passphrase_env,
             } => {
                 let repo = Repo::discover(&PathBuf::from("."))?;
-                apply_repo_locale(&repo, env_locale, locale);
+                apply_repo_locale(&repo, env_locale, global_locale, locale);
                 let passphrase = if encrypt {
                     let secret = bundle_passphrase(&passphrase_env)?;
                     if secret.is_none() {
@@ -973,7 +1071,12 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 } else {
                     None
                 };
+                let progress = ux::TaskProgress::start(
+                    global_cfg,
+                    i18n::t(*locale, Key::ProgressBundle, &Vars::new()),
+                );
                 let report = repo.bundle_create_with_secret(&path, &base, passphrase.as_deref())?;
+                progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
                 print_bundle(*locale, Key::BundleCreated, &report, &path);
                 if encrypt {
                     print_bundle_encrypted(*locale);
@@ -1019,7 +1122,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                         passphrase.as_deref(),
                     )?
                 };
-                if env_locale.is_none() {
+                if env_locale.is_none() && global_locale.is_none() {
                     let config_path = destination.join(".volt/config.toml");
                     if let Ok(text) = fs::read_to_string(&config_path) {
                         if let Ok(config) = Config::parse(&text) {
@@ -1185,6 +1288,80 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 }
             },
         },
+        Command::Tui { path } => {
+            volt::tui::run_tui(&path)?;
+        }
+        Command::Config { action } => match action {
+            ConfigAction::Show => {
+                let path = GlobalConfig::path()
+                    .ok_or_else(|| Error::Config("home directory not found".to_string()))?;
+                let cfg = if path.exists() {
+                    GlobalConfig::load_checked().map_err(|message| {
+                        Error::Config(i18n::t(
+                            *locale,
+                            Key::ConfigInvalid,
+                            &Vars::new().set("message", message),
+                        ))
+                    })?
+                } else {
+                    GlobalConfig::default()
+                };
+                println!(
+                    "{}",
+                    i18n::t(
+                        *locale,
+                        Key::ConfigShown,
+                        &Vars::new().set("path", path.display())
+                    )
+                );
+                let text =
+                    toml::to_string_pretty(&cfg).map_err(|e| Error::Config(e.to_string()))?;
+                print!("{text}");
+            }
+            ConfigAction::Init => {
+                let path = GlobalConfig::path()
+                    .ok_or_else(|| Error::Config("home directory not found".to_string()))?;
+                let existed = path.exists();
+                let path = GlobalConfig::ensure_exists().ok_or_else(|| {
+                    Error::Config("could not create the global config".to_string())
+                })?;
+                let key = if existed {
+                    Key::ConfigShown
+                } else {
+                    Key::ConfigCreated
+                };
+                println!(
+                    "{}",
+                    i18n::t(*locale, key, &Vars::new().set("path", path.display()))
+                );
+            }
+            ConfigAction::Set { key, value } => {
+                let mut cfg = if GlobalConfig::path().map(|p| p.exists()).unwrap_or(false) {
+                    GlobalConfig::load_checked().map_err(|message| {
+                        Error::Config(i18n::t(
+                            *locale,
+                            Key::ConfigInvalid,
+                            &Vars::new().set("message", message),
+                        ))
+                    })?
+                } else {
+                    GlobalConfig::default()
+                };
+                apply_global_setting(&mut cfg, &key, &value, *locale)?;
+                let path = cfg.save().map_err(Error::Config)?;
+                println!(
+                    "{}",
+                    i18n::t(
+                        *locale,
+                        Key::ConfigSet,
+                        &Vars::new()
+                            .set("key", &key)
+                            .set("value", &value)
+                            .set("path", path.display())
+                    )
+                );
+            }
+        },
         Command::Git { action } => match action {
             GitAction::Export {
                 destination,
@@ -1193,9 +1370,14 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 email,
             } => {
                 let mut repo = Repo::discover(&PathBuf::from("."))?;
-                apply_repo_locale(&repo, env_locale, locale);
+                apply_repo_locale(&repo, env_locale, global_locale, locale);
+                let progress = ux::TaskProgress::start(
+                    global_cfg,
+                    i18n::t(*locale, Key::ProgressGitExport, &Vars::new()),
+                );
                 let summary =
                     repo.git_export(&destination, &source, branch.as_deref(), email.as_deref())?;
+                progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
                 print_git_export(*locale, &summary, &destination);
                 println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
             }
@@ -1206,6 +1388,10 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 branch,
             } => {
                 let remote = volt::git_protocol::is_remote_url(&source);
+                let progress = ux::TaskProgress::start(
+                    global_cfg,
+                    i18n::t(*locale, Key::ProgressGitImport, &Vars::new()),
+                );
                 let summary = if remote {
                     let wanted = (reference != "HEAD").then_some(reference.as_str());
                     clone_git(
@@ -1224,7 +1410,8 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                         None,
                     )?
                 };
-                if env_locale.is_none() {
+                progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
+                if env_locale.is_none() && global_locale.is_none() {
                     let config_path = destination.join(".volt/config.toml");
                     if let Ok(text) = fs::read_to_string(&config_path) {
                         if let Ok(config) = Config::parse(&text) {
@@ -1246,6 +1433,10 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 branch,
                 token_env,
             } => {
+                let progress = ux::TaskProgress::start(
+                    global_cfg,
+                    i18n::t(*locale, Key::ProgressGitImport, &Vars::new()),
+                );
                 let summary = clone_git(
                     &source,
                     &destination,
@@ -1253,7 +1444,8 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                     branch.as_deref(),
                     &token_env,
                 )?;
-                if env_locale.is_none() {
+                progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
+                if env_locale.is_none() && global_locale.is_none() {
                     let config_path = destination.join(".volt/config.toml");
                     if let Ok(text) = fs::read_to_string(&config_path) {
                         if let Ok(config) = Config::parse(&text) {
@@ -1272,6 +1464,10 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 force,
                 token_env,
             } => {
+                let progress = ux::TaskProgress::start(
+                    global_cfg,
+                    i18n::t(*locale, Key::ProgressGitPush, &Vars::new()),
+                );
                 let summary = push_git(
                     &destination,
                     &source,
@@ -1280,6 +1476,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                     force,
                     &token_env,
                 )?;
+                progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
                 println!(
                     "{}",
                     i18n::t(
@@ -1308,7 +1505,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                     branch.as_deref(),
                     bundle_token(&token_env)?.as_deref(),
                 )?;
-                if env_locale.is_none() {
+                if env_locale.is_none() && global_locale.is_none() {
                     let config_path = destination.join(".volt/config.toml");
                     if let Ok(text) = fs::read_to_string(&config_path) {
                         if let Ok(config) = Config::parse(&text) {
