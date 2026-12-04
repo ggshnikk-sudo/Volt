@@ -472,21 +472,20 @@ Working tree clean.
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
 Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
-[v0.1.3](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.3) содержит
-`volt-setup.exe` (4.9 МиБ, SHA256 `513ef5320e823c44869b17aea53ecaf8d95ba2e87515b7e694c7cfaf368eefbd`),
-`volt_0.1.3-1_amd64.deb` (3.3 МиБ, SHA256 `d24cc805ee055d2e01ee49275d4f2ba9d8504d84f8c1198b90e29ccb1c33901f`)
-и `Volt-x86_64.AppImage` (4.4 МиБ, SHA256 `de84cee2f4e41b6e63f15a6cb96975ac9b9e736a62229372de0d15145419673a`).
+[v0.1.4](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.1.4) содержит
+`volt-setup.exe` (5.4 МиБ, SHA256 `bd0023bca0ac90a818f53c7e5d22b4733ebc5fda2d2431384dbbe42ae9f3b58d`),
+`volt_0.1.4-1_amd64.deb` (5.2 МиБ, SHA256 `de5aaac947f22314f9bad5380c20d9e8ffa94ce908e0289b3cdb24ade49d5707`)
+и `Volt-x86_64.AppImage` (7.0 МиБ, SHA256 `96da4722f2f43f60b52991814c24496964fe3a24d79f71fe35be9e951b7a7b92`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
-### v0.1.4 (подготовка)
+### v0.1.4
 
 - `volt git clone <URL> <DEST>` клонирует любой Git-URL по протоколу и импортирует всю историю в Volt.
 - `volt git push <URL>` экспортирует Volt-историю во временный bare Git и пушит ветку по Git-протоколу.
 - `volt git import <URL>` теперь тоже использует Git-протокол и полную историю, не REST snapshot.
 - HTTP(S)-транспорт не привязан к хостингу: схема, хост и пользователь берутся из URL, OS keyring ищется для этого хоста.
 - Packed objects и delta-цепочки читает собственный Rust-reader; внешний `git` не требуется ни для clone/push, ни для импорта.
-- SHA256 релизных артефактов v0.1.4 будут добавлены после публикации GitHub Release.
 
 Этот репозиторий публикуется **через Volt**: исходники версионируются Volt-коммитом,
 экспортируются через `volt git export`, а для публикации используется обычный
