@@ -32,12 +32,18 @@ pub struct UiConfig {
 pub struct SoundConfig {
     /// Master switch.
     pub enabled: bool,
-    /// Volume 0-100 (the terminal controls the actual loudness).
+    /// Volume 0-100. Bundled WAV sounds are rescaled to this level.
     pub volume: u8,
     /// Sound on successful command completion.
     pub on_success: bool,
     /// Sound on command failure.
     pub on_error: bool,
+    /// Optional custom WAV for successful completions. Relative paths are resolved
+    /// against the directory that holds this config file.
+    pub success_file: String,
+    /// Optional custom WAV for failures. Relative paths are resolved against the
+    /// directory that holds this config file.
+    pub error_file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +69,8 @@ impl Default for SoundConfig {
             volume: 60,
             on_success: true,
             on_error: true,
+            success_file: String::new(),
+            error_file: String::new(),
         }
     }
 }
@@ -208,5 +216,13 @@ mod tests {
     fn invalid_sound_volume_is_rejected() {
         let text = "[sounds]\nvolume = 101\n";
         assert!(GlobalConfig::parse(text).is_err());
+    }
+
+    #[test]
+    fn custom_sound_files_are_parsed() {
+        let text = "[sounds]\nenabled = true\nsuccess_file = \"ding.wav\"\nerror_file = \"C:/sounds/error.wav\"\n";
+        let cfg = GlobalConfig::parse(text).unwrap();
+        assert_eq!(cfg.sounds.success_file, "ding.wav");
+        assert_eq!(cfg.sounds.error_file, "C:/sounds/error.wav");
     }
 }

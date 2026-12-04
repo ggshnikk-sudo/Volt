@@ -492,6 +492,8 @@ enabled = false
 volume = 60
 on_success = true
 on_error = true
+success_file = "" # необязательный свой WAV
+error_file = ""
 
 [progress]
 enabled = true
@@ -504,10 +506,16 @@ volt config set locale ru
 volt config set ui.theme volt-light
 volt config set sounds.enabled true
 volt config set sounds.volume 40
+volt config set sounds.success_file "C:\Sounds\done.wav"
 volt config set progress.enabled false
 ```
 
-Звук — это терминальный bell (`\x07`), поэтому итоговая громкость зависит от терминала.
+Volt проигрывает собственные короткие WAV-звуки: мягкий восходящий аккорд для успеха и
+тихий низкий двойной удар для ошибки. Это не терминальный bell и не системные
+«пипикалки» DE. `volume` реально масштабирует PCM-сэмплы; `success_file` и `error_file`
+позволяют подставить свои WAV (относительные пути ищутся от `~/.voltconfig`). На Windows
+звук идёт через `winmm`, на macOS — через `afplay`, на Linux — через первый доступный
+`paplay`/`pw-play`/`aplay`/`play`. Если плеера нет, звук тихо пропускается.
 Долгие операции (`add`, `commit`, `doctor`, `gc`, bundle и Git-мост) показывают живой
 спиннер, если `progress.enabled = true`. На Windows Volt также отключает QuickEdit/Insert
 у консольного ввода, чтобы клик мышью не оставлял команду «висеть» до нажатия Enter.
@@ -540,6 +548,13 @@ volt config set progress.enabled false
 и `Volt-x86_64.AppImage` (7.4 МиБ, SHA256 `711fe6db31f4d347cf10c697bec0e170ae37035085ef2479f472b6cdb1f0ec0e`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+
+### v0.3.0
+
+- Встроенные фирменные WAV-звуки вместо терминального bell: мягкий восходящий аккорд для успеха и тихий низкий двойной удар для ошибки.
+- `sounds.volume` реально масштабирует PCM; `sounds.success_file` и `sounds.error_file` позволяют подставить свои WAV.
+- Воспроизведение без внешних ассетов: `winmm` на Windows, `afplay` на macOS, `paplay`/`pw-play`/`aplay`/`play` на Linux.
+- Исходники и генератор звуков лежат в `assets/sounds/`; сторонних сэмплов из Windows или GNOME нет.
 
 ### v0.2.2
 

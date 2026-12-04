@@ -428,6 +428,8 @@ fn apply_global_setting(
         "sounds.enabled" => cfg.sounds.enabled = parse_bool(value)?,
         "sounds.on_success" => cfg.sounds.on_success = parse_bool(value)?,
         "sounds.on_error" => cfg.sounds.on_error = parse_bool(value)?,
+        "sounds.success_file" => cfg.sounds.success_file = value.trim().to_string(),
+        "sounds.error_file" => cfg.sounds.error_file = value.trim().to_string(),
         "progress.enabled" => cfg.progress.enabled = parse_bool(value)?,
         "sounds.volume" => {
             cfg.sounds.volume = value.trim().parse::<u8>().map_err(|_| {
@@ -436,7 +438,7 @@ fn apply_global_setting(
         }
         other => {
             return Err(Error::Config(format!(
-                "unknown setting {other:?}; try locale, ui.theme, ui.show_help, sounds.enabled, sounds.volume, progress.enabled"
+                "unknown setting {other:?}; try locale, ui.theme, ui.show_help, sounds.enabled, sounds.volume, sounds.success_file, sounds.error_file, progress.enabled"
             )));
         }
     }

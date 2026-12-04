@@ -167,7 +167,7 @@ pub enum ConfigAction {
 
     /// Change one setting in the global config.
     Set {
-        /// Setting name, e.g. locale, ui.theme, sounds.enabled, sounds.volume, progress.enabled.
+        /// Setting name, e.g. locale, ui.theme, sounds.enabled, sounds.volume, sounds.success_file, progress.enabled.
         key: String,
 
         /// New value.
