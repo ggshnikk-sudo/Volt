@@ -413,7 +413,8 @@ pub enum GitAction {
         #[arg(long, value_name = "NAME")]
         branch: Option<String>,
 
-        /// Environment variable holding the bearer token for private repositories.
+        /// Environment variable holding the token for private repositories.
+        /// VOLT_GIT_TOKEN is read as a fallback.
         #[arg(
             long = "token-env",
             value_name = "VAR",
@@ -440,7 +441,8 @@ pub enum GitAction {
         #[arg(long, value_name = "EMAIL")]
         email: Option<String>,
 
-        /// Environment variable holding the bearer token for private remotes.
+        /// Environment variable holding the token for private remotes.
+        /// VOLT_GIT_TOKEN is read as a fallback.
         #[arg(
             long = "token-env",
             value_name = "VAR",
