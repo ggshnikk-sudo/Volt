@@ -2404,13 +2404,57 @@ fn git_push_pushes_exported_history_to_local_remote() {
     bare.set_head("refs/heads/main").unwrap();
     drop(bare);
 
-    volt::git_protocol::push(&source, remote.to_str().unwrap(), "main", None).unwrap();
+    volt::git_protocol::push(&source, remote.to_str().unwrap(), "main", None, false).unwrap();
 
     let pushed = git2::Repository::open(&remote).unwrap();
     let reference = pushed.find_reference("refs/heads/main").unwrap();
     assert_eq!(
         reference.target(),
         Some(git2::Oid::from_bytes(&summary.git_sha).unwrap())
+    );
+}
+
+#[test]
+fn git_push_force_replaces_unrelated_remote_history() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let first_root = dir.path().join("first");
+    let mut first = Repo::init(&first_root).unwrap();
+    fs::write(first_root.join("data.bin"), b"first").unwrap();
+    first.add(std::slice::from_ref(&first_root)).unwrap();
+    first.commit("first").unwrap();
+    let first_git = dir.path().join("first.git");
+    first
+        .git_export(&first_git, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+
+    let remote = dir.path().join("remote.git");
+    let bare = git2::Repository::init_bare(&remote).unwrap();
+    bare.set_head("refs/heads/main").unwrap();
+    drop(bare);
+    volt::git_protocol::push(&first_git, remote.to_str().unwrap(), "main", None, false).unwrap();
+
+    let second_root = dir.path().join("second");
+    let mut second = Repo::init(&second_root).unwrap();
+    fs::write(second_root.join("data.bin"), b"second").unwrap();
+    second.add(std::slice::from_ref(&second_root)).unwrap();
+    second.commit("second").unwrap();
+    let second_git = dir.path().join("second.git");
+    let second_summary = second
+        .git_export(&second_git, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+
+    assert!(
+        volt::git_protocol::push(&second_git, remote.to_str().unwrap(), "main", None, false)
+            .is_err()
+    );
+    volt::git_protocol::push(&second_git, remote.to_str().unwrap(), "main", None, true).unwrap();
+
+    let pushed = git2::Repository::open(&remote).unwrap();
+    let reference = pushed.find_reference("refs/heads/main").unwrap();
+    assert_eq!(
+        reference.target(),
+        Some(git2::Oid::from_bytes(&second_summary.git_sha).unwrap())
     );
 }
 
@@ -2425,4 +2469,5 @@ fn git_protocol_commands_are_in_cli() {
         Cli::try_parse_from(["volt", "git", "clone", "URL", "dest", "--reference", "v1"]).is_ok()
     );
     assert!(Cli::try_parse_from(["volt", "git", "push", "URL", "--branch", "main"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "git", "push", "URL", "--force"]).is_ok());
 }

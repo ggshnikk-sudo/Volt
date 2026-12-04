@@ -246,6 +246,7 @@ volt commit -m "snapshot without caches"
 | `volt git push --source REF` | Источник: ref, ветка или префикс хэша; по умолчанию `HEAD`. | `volt git push https://git.example.com/team/repo.git --source main` |
 | `volt git push --branch NAME` | Имя ветки в Git; по умолчанию имя ветки Volt. | `volt git push https://git.example.com/team/repo.git --branch main` |
 | `volt git push --email EMAIL` | Email автора; затем `VOLT_GIT_EMAIL`, иначе `volt@localhost`. | `volt git push https://git.example.com/team/repo.git --email me@example.com` |
+| `volt git push --force` | Перезаписать ветку на remote, даже если там есть чужие коммиты или другая история. | `volt git push https://git.example.com/team/repo.git --force` |
 | `volt git clone --token-env VAR` / `volt git push --token-env VAR` | Переменная с токеном; по умолчанию `VOLT_BUNDLE_TOKEN`, затем `VOLT_GIT_TOKEN` и OS keyring для хоста. | `volt git clone https://git.example.com/team/private.git dest --token-env MY_TOKEN` |
 | `volt git fetch <URL> <DEST>` | Legacy-загрузка последнего коммита GitHub как одного Volt-коммита без родителей. | `volt git fetch https://github.com/BurntSushi/ripgrep ripgrep-volt` |
 | `volt git fetch --reference REF` | Ветка, тег или SHA; по умолчанию ветка репозитория по умолчанию. | `volt git fetch https://github.com/OWNER/REPO dest --reference v1.2.3` |
@@ -270,6 +271,8 @@ SSH и локальные Git-пути. Без явного токена Volt ч
 `VOLT_GIT_TOKEN` или keyring передаётся только через окружение или credential store;
 в argv и `.volt/config.toml` он не попадает. Для SSH используются `VOLT_SSH_KEY`,
 `VOLT_SSH_PASSPHRASE` и `SSH_AUTH_SOCK`; внешний `ssh.exe` не вызывается.
+Если на remote другая история или коммиты, которых нет локально, push по умолчанию
+отклоняется; `--force` явно перезаписывает ветку.
 
 Назначением clone/import может быть новый пустой каталог или уже созданный
 `volt init <path>` репозиторий без коммитов и файлов в worktree; репозиторий
@@ -478,6 +481,11 @@ Working tree clean.
 и `Volt-x86_64.AppImage` (7.0 МиБ, SHA256 `96da4722f2f43f60b52991814c24496964fe3a24d79f71fe35be9e951b7a7b92`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+
+### v0.1.5
+
+- `volt git push --force` явно перезаписывает ветку на remote, даже если там другая история или чужие коммиты.
+- Без `--force` push по-прежнему отклоняется, когда обновление не fast-forward.
 
 ### v0.1.4
 

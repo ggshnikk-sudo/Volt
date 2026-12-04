@@ -441,6 +441,10 @@ pub enum GitAction {
         #[arg(long, value_name = "EMAIL")]
         email: Option<String>,
 
+        /// Overwrite the remote branch even if it has commits not present locally.
+        #[arg(long)]
+        force: bool,
+
         /// Environment variable holding the token for private remotes.
         /// VOLT_GIT_TOKEN is read as a fallback.
         #[arg(

@@ -362,6 +362,7 @@ fn push_git(
     source: &str,
     branch: Option<&str>,
     email: Option<&str>,
+    force: bool,
     token_env: &str,
 ) -> Result<GitExportSummary> {
     let mut repo = Repo::discover(Path::new("."))?;
@@ -373,7 +374,7 @@ fn push_git(
     let git_dir = staging.path().join("push.git");
     let summary = repo.git_export(&git_dir, source, branch, email)?;
     let token = bundle_token(token_env)?;
-    git_protocol::push(&git_dir, url, &summary.branch, token.as_deref())?;
+    git_protocol::push(&git_dir, url, &summary.branch, token.as_deref(), force)?;
     Ok(summary)
 }
 
@@ -1268,6 +1269,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                 source,
                 branch,
                 email,
+                force,
                 token_env,
             } => {
                 let summary = push_git(
@@ -1275,6 +1277,7 @@ fn run(cli: Cli, env_locale: Option<Locale>, locale: &mut Locale) -> Result<()> 
                     &source,
                     branch.as_deref(),
                     email.as_deref(),
+                    force,
                     &token_env,
                 )?;
                 println!(

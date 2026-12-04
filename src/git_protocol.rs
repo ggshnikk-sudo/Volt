@@ -225,7 +225,10 @@ pub fn clone_bare(source: &str, destination: &Path, token: Option<&str>) -> Resu
 }
 
 /// Push a branch from a Volt-exported bare repository through libgit2.
-pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>) -> Result<()> {
+///
+/// With `force`, the refspec starts with `+`, so libgit2 replaces a remote
+/// branch that has diverged or has unrelated history.
+pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>, force: bool) -> Result<()> {
     let token = resolve_token(url, token);
     let username = http_location(url)
         .and_then(|location| location.username)
@@ -240,7 +243,11 @@ pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>) -> Resul
     let mut remote = repo
         .remote_anonymous(url)
         .map_err(|error| git_error("git push", error))?;
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let refspec = if force {
+        format!("+refs/heads/{branch}:refs/heads/{branch}")
+    } else {
+        format!("refs/heads/{branch}:refs/heads/{branch}")
+    };
     remote
         .push(&[refspec], Some(&mut options))
         .map_err(|error| git_error("git push", error))?;
