@@ -596,14 +596,16 @@ fn windows_shortcut(c: char) -> Option<char> {
 }
 
 fn normalize_shortcut_char(c: char) -> char {
-    if let Some(mapped) = cyrillic_shortcut(c) {
-        return mapped;
-    }
+    // Prefer the live Windows layout: it also covers phonetic Cyrillic layouts
+    // where the letter does not sit on the usual ЙЦУКЕН key.
     #[cfg(windows)]
     if !c.is_ascii() {
         if let Some(mapped) = windows_shortcut(c) {
             return mapped;
         }
+    }
+    if let Some(mapped) = cyrillic_shortcut(c) {
+        return mapped;
     }
     c
 }
