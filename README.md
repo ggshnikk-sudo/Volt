@@ -534,10 +534,10 @@ volt config set progress.enabled false
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
 Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
-[v0.2.1](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.2.1) содержит
-`volt-setup.exe` (5.6 МиБ, SHA256 `b03a5b4f046e71b60d83e78a2d276059902c90f5b7f3f1f9f5a6bfaedd27e410`),
-`volt_0.2.1-1_amd64.deb` (5.4 МиБ, SHA256 `0caf47a7a886dd2476cd88202959123768c22b5b7a04616332b30ee75a149cab`)
-и `Volt-x86_64.AppImage` (7.4 МиБ, SHA256 `ec9b6b99ce65c4dcc2e2ce930f612aa9f36cc2fe534a37203a303268ddc2f73f`).
+[v0.2.2](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.2.2) содержит
+`volt-setup.exe` (5.6 МиБ, SHA256 `08703a3ab780f09109cd92a27f1293b78ef03bda492f7fd528407e2438cf5e98`),
+`volt_0.2.2-1_amd64.deb` (5.4 МиБ, SHA256 `2d7010e7fb8a8fe5b1ba5a2ef49773ef30cc2560736a2a7ca8f9f93226529c2f`)
+и `Volt-x86_64.AppImage` (7.4 МиБ, SHA256 `711fe6db31f4d347cf10c697bec0e170ae37035085ef2479f472b6cdb1f0ec0e`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
