@@ -1,3 +1,7 @@
 /target/
 /volt-test-export.git/
 /Output/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
