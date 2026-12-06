@@ -7,6 +7,9 @@ use crate::i18n::Locale;
 
 pub const GLOBAL_DIR_NAME: &str = ".voltconfig";
 pub const GLOBAL_CONFIG_FILE: &str = "config.toml";
+/// Desktop client settings. Kept beside the terminal config so both products
+/// share one directory without overwriting each other.
+pub const DESKTOP_CONFIG_FILE: &str = "desktop.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -101,6 +104,10 @@ impl GlobalConfig {
         Self::dir().map(|dir| dir.join(GLOBAL_CONFIG_FILE))
     }
 
+    pub fn desktop_path() -> Option<PathBuf> {
+        Self::dir().map(|dir| dir.join(DESKTOP_CONFIG_FILE))
+    }
+
     /// Load the global config. A missing, unreadable or invalid file never breaks Volt:
     /// the user gets defaults with English as the locale.
     pub fn load() -> Self {
@@ -119,7 +126,11 @@ impl GlobalConfig {
 
     pub fn load_checked() -> Result<Self, String> {
         let path = Self::path().ok_or_else(|| "home directory not found".to_string())?;
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::load_checked_from(&path)
+    }
+
+    pub fn load_checked_from(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::parse(&text)
     }
 
@@ -157,15 +168,19 @@ impl GlobalConfig {
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {
-        self.validate()?;
         let path = Self::path().ok_or_else(|| "home directory not found".to_string())?;
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<PathBuf, String> {
+        self.validate()?;
         let dir = path
             .parent()
             .ok_or_else(|| "config path has no parent directory".to_string())?;
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(path)
+        fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path.to_path_buf())
     }
 }
 
@@ -224,5 +239,18 @@ mod tests {
         let cfg = GlobalConfig::parse(text).unwrap();
         assert_eq!(cfg.sounds.success_file, "ding.wav");
         assert_eq!(cfg.sounds.error_file, "C:/sounds/error.wav");
+    }
+
+    #[test]
+    fn save_to_writes_a_roundtrippable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join(DESKTOP_CONFIG_FILE);
+        let mut cfg = GlobalConfig::default();
+        cfg.sounds.enabled = true;
+        cfg.sounds.volume = 35;
+        cfg.save_to(&path).unwrap();
+        let parsed = GlobalConfig::load_checked_from(&path).unwrap();
+        assert!(parsed.sounds.enabled);
+        assert_eq!(parsed.sounds.volume, 35);
     }
 }
