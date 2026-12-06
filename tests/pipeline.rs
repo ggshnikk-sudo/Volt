@@ -2039,7 +2039,7 @@ fn git_export_creates_objects_refs_and_mappings() {
 }
 
 #[test]
-fn git_import_creates_fresh_ids_and_neutral_metadata() {
+fn git_import_restores_metadata_from_notes() {
     use volt::git::{to_hex, GitRepo};
 
     let dir = tempfile::tempdir().unwrap();
@@ -2062,10 +2062,15 @@ fn git_import_creates_fresh_ids_and_neutral_metadata() {
     volt::meta::xattrs::set_file_attributes(&file, 0x20).unwrap();
 
     repo.add_all().unwrap();
-    let native = repo.commit("lossy base").unwrap().id;
+    let native = repo.commit("lossless base").unwrap().id;
+    let source_entries = repo.list_entries().unwrap();
     let exported = repo
         .git_export(&dir.path().join("source.git"), "HEAD", None, None)
         .unwrap();
+    assert!(exported.metadata, "export must write bridge notes");
+
+    let source_git = GitRepo::open(&dir.path().join("source.git")).unwrap();
+    assert!(source_git.resolve_ref(volt::git_bridge::NOTES_REF).is_ok());
 
     let destination = dir.path().join("imported");
     let summary = Repo::git_import(
@@ -2079,26 +2084,25 @@ fn git_import_creates_fresh_ids_and_neutral_metadata() {
     assert_eq!(summary.commits, 1);
     assert_eq!(summary.git_sha, exported.git_sha);
     assert_eq!(summary.branch, "main");
+    assert!(summary.metadata, "import must restore bridge metadata");
     assert_ne!(summary.volt_commit, native, "imported IDs must be fresh");
 
     let imported = Repo::discover(&destination).unwrap();
     let commits = imported.log().unwrap();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].id, summary.volt_commit);
-    assert_eq!(commits[0].message, "lossy base\n");
+    assert_eq!(commits[0].message, "lossless base\n");
 
     let entries = imported.list_entries().unwrap();
+    assert_eq!(
+        entries, source_entries,
+        "metadata snapshot must survive export and import"
+    );
     assert!(entries.iter().any(|entry| entry.path == "data.bin"));
     #[cfg(unix)]
     assert!(entries
         .iter()
         .any(|entry| entry.path == "link" && entry.kind == "symlink"));
-    for entry in &entries {
-        assert_eq!(entry.uid, None);
-        assert_eq!(entry.gid, None);
-        assert_eq!(entry.mtime_ns, 0);
-        assert!(entry.xattrs.is_none());
-    }
     assert!(imported.status().unwrap().is_clean());
     assert!(imported.doctor().unwrap().is_ok());
 
@@ -2368,6 +2372,7 @@ fn git_clone_uses_protocol_and_keeps_full_history() {
     fs::write(root.join("data.bin"), b"two").unwrap();
     repo.add(std::slice::from_ref(&root)).unwrap();
     repo.commit("second").unwrap();
+    let source_entries = repo.list_entries().unwrap();
 
     let source = dir.path().join("source.git");
     repo.git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
@@ -2377,11 +2382,13 @@ fn git_clone_uses_protocol_and_keeps_full_history() {
     let bare = dir.path().join("cloned.git");
     volt::git_protocol::clone_bare(&url, &bare, None).unwrap();
     let destination = dir.path().join("cloned");
-    Repo::git_import(&bare, &destination, "HEAD", Some("main"), None).unwrap();
+    let summary = Repo::git_import(&bare, &destination, "HEAD", Some("main"), None).unwrap();
+    assert!(summary.metadata, "clone must fetch refs/notes/volt");
 
     let cloned = Repo::discover(&destination).unwrap();
     assert_eq!(cloned.log().unwrap().len(), 2);
     assert_eq!(fs::read(destination.join("data.bin")).unwrap(), b"two");
+    assert_eq!(cloned.list_entries().unwrap(), source_entries);
 }
 
 #[test]
@@ -2412,6 +2419,7 @@ fn git_push_pushes_exported_history_to_local_remote() {
         reference.target(),
         Some(git2::Oid::from_bytes(&summary.git_sha).unwrap())
     );
+    assert!(pushed.find_reference(volt::git_bridge::NOTES_REF).is_ok());
 }
 
 #[test]
@@ -2456,6 +2464,7 @@ fn git_push_force_replaces_unrelated_remote_history() {
         reference.target(),
         Some(git2::Oid::from_bytes(&second_summary.git_sha).unwrap())
     );
+    assert!(pushed.find_reference(volt::git_bridge::NOTES_REF).is_ok());
 }
 
 #[test]

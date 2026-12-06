@@ -332,6 +332,15 @@ fn print_git_cloned(locale: Locale, summary: &GitImportSummary, destination: &Pa
     );
 }
 
+fn print_git_fidelity(locale: Locale, metadata: bool) {
+    let key = if metadata {
+        Key::GitMetadata
+    } else {
+        Key::GitLossy
+    };
+    println!("{}", i18n::t(locale, key, &Vars::new()));
+}
+
 fn clone_git(
     source: &str,
     destination: &Path,
@@ -1381,7 +1390,7 @@ fn run(
                     repo.git_export(&destination, &source, branch.as_deref(), email.as_deref())?;
                 progress.finish(i18n::t(*locale, Key::Done, &Vars::new()));
                 print_git_export(*locale, &summary, &destination);
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                print_git_fidelity(*locale, summary.metadata);
             }
             GitAction::Import {
                 source,
@@ -1426,7 +1435,7 @@ fn run(
                 } else {
                     print_git_import(*locale, &summary, &destination);
                 }
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                print_git_fidelity(*locale, summary.metadata);
             }
             GitAction::Clone {
                 source,
@@ -1456,7 +1465,7 @@ fn run(
                     }
                 }
                 print_git_cloned(*locale, &summary, &destination);
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                print_git_fidelity(*locale, summary.metadata);
             }
             GitAction::Push {
                 destination,
@@ -1491,7 +1500,7 @@ fn run(
                             .set("sha", volt::git::to_hex(&summary.git_sha))
                     )
                 );
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                print_git_fidelity(*locale, summary.metadata);
             }
             GitAction::Fetch {
                 source,
@@ -1516,7 +1525,7 @@ fn run(
                     }
                 }
                 print_git_import(*locale, &summary, &destination);
-                println!("{}", i18n::t(*locale, Key::GitLossy, &Vars::new()));
+                print_git_fidelity(*locale, summary.metadata);
                 println!("{}", i18n::t(*locale, Key::GitRemoteSnapshot, &Vars::new()));
             }
         },

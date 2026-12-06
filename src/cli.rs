@@ -150,7 +150,7 @@ pub enum Command {
         action: ConfigAction,
     },
 
-    /// Optional lossy bridge between Volt and Git repositories.
+    /// Bridge between Volt and Git repositories; metadata travels in Git notes.
     Git {
         #[command(subcommand)]
         action: GitAction,
@@ -408,7 +408,6 @@ pub enum GitAction {
         #[arg(long, value_name = "EMAIL")]
         email: Option<String>,
     },
-
     /// Import a local Git repository or Git URL with full history.
     Import {
         /// Local Git repository or any Git URL, e.g. `https://example.com/team/repo.git`.

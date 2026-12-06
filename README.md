@@ -8,7 +8,8 @@ content-defined чанки, сжимается zstd, дельты VCDIFF хра�
 права, symlink, uid/gid, mtime и xattrs — в SQLite. На Windows вместо POSIX-xattr
 сохраняются восстанавливаемые биты `FILE_ATTRIBUTE_*`.
 
-> Родной формат Volt является источником истины. Git — только необязательный lossy-мост.
+> Родной формат Volt является источником истины. Git — необязательный мост; полные метаданные
+> едут рядом с ним в `refs/notes/volt`.
 
 ---
 
@@ -257,9 +258,11 @@ volt commit -m "snapshot without caches"
 | `volt git fetch --branch NAME` | Имя ветки в новом Volt-репозитории. | `volt git fetch https://github.com/OWNER/REPO dest --branch main` |
 | `volt git fetch --token-env VAR` | Переменная с токеном для приватного репозитория; по умолчанию `VOLT_BUNDLE_TOKEN`. | `volt git fetch https://github.com/OWNER/PRIVATE dest --token-env MY_TOKEN` |
 
-Через мост проходят только содержимое, пути, бит executable и symlink-цели.
-`uid/gid`, `mtime`, xattrs и `FILE_ATTRIBUTE_*` не переносятся. Volt-ID при импорте
-всегда пересчитываются в отдельном домене хэша, а Git SHA хранятся в `git_sha_map`.
+Через Git-объекты проходят содержимое, пути, бит executable и symlink-цели. Полный
+`mode`, `uid/gid`, `mtime`, xattrs и `FILE_ATTRIBUTE_*` сохраняются в `refs/notes/volt`
+по SHA Git-коммита и передаются вместе с веткой при `push`, `clone` и `import`.
+Репозиторий без notes импортируется с нейтральными метаданными, как раньше. Volt-ID при
+импорте всегда пересчитываются в отдельном домене хэша, а Git SHA хранятся в `git_sha_map`.
 
 `volt git import <локальный путь>` импортирует всю историю предков. `volt git import <URL>`
 и `volt git clone` клонируют любой Git-URL через `libgit2` (`git2`) во временный
@@ -388,7 +391,8 @@ volt status
 231 файл, 79 593 строки. Сначала снимается snapshot в Git с loose-объектами,
 затем он импортируется через `volt git import`, правится один файл, делается
 второй коммит, чанки упаковываются, создаётся bundle и снова выполняется
-lossy-экспорт в Git. Внешний `git fsck --strict` подтверждает корректность объектов.
+lossy-экспорт в Git; для plain Git без notes импорт остаётся lossy. Внешний
+`git fsck --strict` подтверждает корректность объектов.
 
 ```text
 PS> volt git import source volt-ripgrep --reference HEAD --branch main
@@ -421,10 +425,10 @@ PS> volt bundle verify ..\demo.volt
 Bundle OK: 4 entry/entries, 1.2 MiB
 PS> volt git export ..\demo.git --branch main --email volt@example.test
 Exported 2 commit(s) to Git at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\demo.git on main (151bd2761e2dfae3c520e96254468b76233a8623).
-Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
+Bridge metadata preserved through refs/notes/volt: mode, uid/gid, mtime, xattrs and Windows attributes.
 PS> volt git import ..\demo.git demo-roundtrip
 Imported 2 commit(s) from Git 151bd2761e2dfae3c520e96254468b76233a8623 into a new Volt repository at C:\Users\KDFX Modes\AppData\Local\Temp\opencode\volt-live-demo\demo-roundtrip.
-Git bridge is lossy: uid/gid, mtime, xattrs and Windows attributes are not preserved.
+Bridge metadata preserved through refs/notes/volt: mode, uid/gid, mtime, xattrs and Windows attributes.
 ```
 
 Что здесь видно:

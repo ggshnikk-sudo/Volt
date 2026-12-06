@@ -165,6 +165,7 @@ pub enum Key {
     GitCloned,
     GitPushed,
     GitLossy,
+    GitMetadata,
     GitRemoteSnapshot,
     GitError,
     HintGit,
@@ -690,6 +691,12 @@ fn template(locale: Locale, key: Key) -> &'static str {
         }
         (Locale::Ru, Key::GitLossy) => {
             "Мост Git теряет данные: uid/gid, mtime, xattrs и атрибуты Windows не сохраняются."
+        }
+        (Locale::En, Key::GitMetadata) => {
+            "Bridge metadata preserved through refs/notes/volt: mode, uid/gid, mtime, xattrs and Windows attributes."
+        }
+        (Locale::Ru, Key::GitMetadata) => {
+            "Метаданные моста сохранены через refs/notes/volt: mode, uid/gid, mtime, xattrs и атрибуты Windows."
         }
         (Locale::En, Key::GitRemoteSnapshot) => {
             "GitHub fetch is snapshot-only: the Volt commit has no Git parents."
