@@ -540,6 +540,12 @@ impl GitRepo {
         })
     }
 
+    /// Read a small blob into memory. Used for symlink targets and bridge
+    /// notes; large file contents still stream through `copy_blob_to`.
+    pub fn read_blob_bytes(&self, sha: &Sha) -> Result<Vec<u8>> {
+        self.read_small(sha, "blob")
+    }
+
     /// Symlink targets must stay small so Git import remains bounded-memory.
     pub fn read_blob_text(&self, sha: &Sha, limit: u64) -> Result<String> {
         let bytes = self.read_small(sha, "blob")?;

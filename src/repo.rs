@@ -15,6 +15,7 @@ use crate::config::{Config, CONFIG_FILE, FORMAT_VERSION};
 use crate::delta;
 use crate::error::{Error, Result};
 use crate::git::{GitRepo, Ident, Sha, TreeEntry};
+use crate::git_bridge::{self, BridgeMetadata, NotesWriter};
 use crate::git_remote;
 use crate::hash::{self, FileIdBuilder, Hash};
 use crate::history::{self, Change};
@@ -199,6 +200,8 @@ pub struct GitExportSummary {
     pub branch: String,
     pub git_sha: Sha,
     pub volt_commit: Hash,
+    /// True when full metadata travelled through `refs/notes/volt`.
+    pub metadata: bool,
 }
 
 #[derive(Debug)]
@@ -210,6 +213,8 @@ pub struct GitImportSummary {
     pub branch: String,
     pub git_sha: Sha,
     pub volt_commit: Hash,
+    /// True when full metadata was restored from `refs/notes/volt`.
+    pub metadata: bool,
 }
 
 #[derive(Debug, Default)]
@@ -1760,8 +1765,9 @@ impl Repo {
     }
 
     /// Export a Volt commit and all of its ancestors into a bare Git
-    /// repository. Only content, paths, the executable bit and symlinks cross
-    /// the bridge: uid/gid, mtime, xattrs and Windows attributes are dropped.
+    /// repository. Content, paths, the executable bit and symlinks become Git
+    /// objects; the full metadata snapshot (mode, uid/gid, mtime, xattrs,
+    /// Windows attributes) travels in `refs/notes/volt`.
     pub fn git_export(
         &mut self,
         destination: &Path,
@@ -1787,6 +1793,8 @@ impl Repo {
         let mut commit_shas: HashMap<Hash, Sha> = HashMap::new();
         let mut objects = 0usize;
         let mut bytes = 0u64;
+        let mut notes = NotesWriter::new(&git);
+        let mut notes_ident: Option<Ident> = None;
 
         for volt_id in &order {
             let commit = self.db.commit(volt_id)?;
@@ -1820,6 +1828,8 @@ impl Repo {
                 timestamp: commit.created_at,
             };
             let sha = git.write_commit(&tree_sha, &parents, &ident, &ident, &commit.message)?;
+            notes.record(&sha, &rows)?;
+            notes_ident = Some(ident);
             objects += 1;
             bytes += commit.message.len() as u64 + 256;
             mappings.push(("commit", *volt_id, sha, String::new()));
@@ -1838,6 +1848,9 @@ impl Repo {
             Ok(())
         })?;
         git.set_ref(&format!("refs/heads/{branch}"), &git_sha)?;
+        if let Some(ident) = notes_ident {
+            notes.finish(&ident)?;
+        }
 
         Ok(GitExportSummary {
             commits: order.len(),
@@ -1846,12 +1859,15 @@ impl Repo {
             branch,
             git_sha,
             volt_commit,
+            metadata: !notes.is_empty(),
         })
     }
 
     /// Import a Git commit and its ancestors into a new Volt repository. Every
-    /// imported commit receives fresh Volt IDs computed from neutral metadata;
-    /// the Git SHA-1s are kept only in the separate `git_sha_map` table.
+    /// imported commit receives fresh Volt IDs. When `refs/notes/volt` covers
+    /// the imported history, the full metadata snapshot is restored and the
+    /// bridge is lossless; otherwise the repository falls back to neutral
+    /// metadata. The Git SHA-1s are kept only in the separate `git_sha_map`.
     pub fn git_import(
         source: &Path,
         destination: &Path,
@@ -1867,13 +1883,19 @@ impl Repo {
         let tip = git.resolve_ref(reference)?;
         let branch = git_branch_name(&git, reference, branch)?;
         let order = Self::git_collect_git_commits(&git, &tip)?;
+        let notes = git_bridge::read_notes(&git)?;
+        // Partial notes would mix lossless and neutral commits in one repo.
+        // Only enable metadata tracking when every imported commit is covered.
+        let full_metadata = notes
+            .as_ref()
+            .is_some_and(|map| order.iter().all(|sha| map.contains_key(sha)));
         let mut repo = Repo::init(destination)?;
-        // Git cannot carry these fields, so the imported repository stops
-        // tracking them. Otherwise the freshly materialized worktree would
-        // look dirty immediately after import.
-        repo.config.metadata.track_uid_gid = false;
-        repo.config.metadata.track_mtime = false;
-        repo.config.metadata.track_xattrs = false;
+        // Without notes Git cannot carry these fields, so the imported
+        // repository stops tracking them. Otherwise the freshly materialized
+        // worktree would look dirty immediately after import.
+        repo.config.metadata.track_uid_gid = full_metadata;
+        repo.config.metadata.track_mtime = full_metadata;
+        repo.config.metadata.track_xattrs = full_metadata;
         fs::write(
             repo.volt_dir.join(crate::config::CONFIG_FILE),
             repo.config.to_toml()?,
@@ -1887,6 +1909,7 @@ impl Repo {
             branch: branch.clone(),
             git_sha: tip,
             volt_commit: [0; 32],
+            metadata: full_metadata,
         };
 
         for sha in &order {
@@ -1900,20 +1923,27 @@ impl Repo {
             summary.symlinks += imported.iter().filter(|entry| entry.is_symlink()).count();
             summary.dirs += imported.iter().filter(|entry| entry.is_dir()).count();
             Self::git_materialize(&repo, &git, &imported)?;
+            if full_metadata {
+                if let Some(metadata) = notes.as_ref().and_then(|map| map.get(sha)) {
+                    Self::git_apply_bridge_metadata(&repo, metadata)?;
+                }
+            } else {
+                repo.add_all()?;
+                Self::git_neutralize(&mut repo, &imported)?;
+                // Restage so the commit records the metadata the platform can
+                // actually represent. On Windows that means directory modes
+                // and the executable bit from Git cannot make a fresh import
+                // dirty.
+            }
             repo.add_all()?;
-            Self::git_neutralize(&mut repo, &imported)?;
-            // Restage so the commit records the metadata the platform can
-            // actually represent. On Windows that means directory modes and
-            // the executable bit from Git cannot make a fresh import dirty.
-            repo.add_all()?;
-            let neutral = repo.list_entries()?;
+            let staged = repo.list_entries()?;
 
             let parents = data
                 .parents
                 .iter()
                 .filter_map(|parent| by_git.get(parent).copied())
                 .collect::<Vec<_>>();
-            let tree = history::tree_hash(&neutral)?;
+            let tree = history::tree_hash(&staged)?;
             let author_name = if data.author.name.trim().is_empty() {
                 "volt".to_string()
             } else {
@@ -1946,7 +1976,7 @@ impl Repo {
                     mappings.push(("tree", tree, entry.sha, entry.path.clone()));
                 }
             }
-            for row in &neutral {
+            for row in &staged {
                 if row.kind != "file" {
                     continue;
                 }
@@ -1959,7 +1989,7 @@ impl Repo {
             }
 
             repo.db.transaction(|conn| {
-                db::insert_tree(conn, &commit.tree_id, &neutral)?;
+                db::insert_tree(conn, &commit.tree_id, &staged)?;
                 db::insert_commit(conn, &commit)?;
                 db::set_ref(conn, &format!("refs/heads/{branch}"), &commit.id)?;
                 for (kind, volt_id, git_sha, context) in &mappings {
@@ -2126,6 +2156,7 @@ impl Repo {
             branch: branch.clone(),
             git_sha,
             volt_commit: [0; 32],
+            metadata: false,
         };
 
         repo.add_all()?;
@@ -2367,18 +2398,22 @@ impl Repo {
         previous.sort_by_key(|path| Reverse(path.len()));
         for path in previous {
             let abs = worktree::absolute(&repo.root, &path)?;
+            make_writable(&abs)?;
             worktree::remove(&repo.root, &abs)?;
         }
 
         for entry in entries {
             let abs = worktree::absolute(&repo.root, &entry.path)?;
             if entry.is_dir() {
+                make_writable(&abs)?;
                 worktree::remove(&repo.root, &abs)?;
                 fs::create_dir_all(&abs)?;
             } else if entry.is_symlink() {
+                worktree::remove(&repo.root, &abs)?;
                 let target = git.read_blob_text(&entry.sha, 64 * 1024)?;
                 worktree::create_symlink(&repo.root, &abs, &target)?;
             } else {
+                make_writable(&abs)?;
                 worktree::remove(&repo.root, &abs)?;
                 let mut file = File::create(&abs)?;
                 git.copy_blob_to(&entry.sha, &mut file)?;
@@ -2401,6 +2436,23 @@ impl Repo {
                     fs::set_permissions(&abs, permissions)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn git_apply_bridge_metadata(repo: &Repo, metadata: &BridgeMetadata) -> Result<()> {
+        let mut entries = metadata.entries.iter().collect::<Vec<_>>();
+        // Creating a child updates its parent directory, so restore the
+        // deepest paths first and leave every directory mtime for last.
+        entries.sort_by(|left, right| {
+            path_depth(&right.path)
+                .cmp(&path_depth(&left.path))
+                .then_with(|| right.path.cmp(&left.path))
+        });
+        for entry in entries {
+            let abs = worktree::absolute(&repo.root, &entry.path)?;
+            make_writable(&abs)?;
+            worktree::apply_metadata(&abs, &entry.to_row())?;
         }
         Ok(())
     }
@@ -3018,6 +3070,31 @@ fn git_email(explicit: Option<&str>) -> String {
         .or_else(|| std::env::var("VOLT_GIT_EMAIL").ok())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "volt@localhost".to_string())
+}
+
+fn path_depth(path: &str) -> usize {
+    path.bytes().filter(|byte| *byte == b'/').count()
+}
+
+/// Windows refuses to delete a read-only file. Git import restores the
+/// read-only bit from bridge notes, so clear it before replacing the path.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)] // Windows has no Unix mode bits.
+fn make_writable(abs: &Path) -> Result<()> {
+    match fs::symlink_metadata(abs) {
+        Ok(metadata) if metadata.file_type().is_file() && metadata.permissions().readonly() => {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(abs, permissions)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn make_writable(_abs: &Path) -> Result<()> {
+    Ok(())
 }
 
 fn git_branch_name(git: &GitRepo, reference: &str, explicit: Option<&str>) -> Result<String> {

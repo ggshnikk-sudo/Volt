@@ -14,6 +14,7 @@ use git2::{
 };
 
 use crate::error::{Error, Result};
+use crate::git_bridge::NOTES_REF;
 
 fn git_error(action: &str, error: GitError) -> Error {
     Error::Git(format!("{action} failed: {error}"))
@@ -208,19 +209,32 @@ pub fn clone_bare(source: &str, destination: &Path, token: Option<&str>) -> Resu
         .and_then(|location| location.username)
         .unwrap_or("git");
     let rejected = Mutex::new(Vec::new());
-    let callbacks = callbacks(token.as_deref(), username, &rejected);
+    {
+        let callbacks = callbacks(token.as_deref(), username, &rejected);
+        let mut fetch = FetchOptions::new();
+        fetch.remote_callbacks(callbacks);
 
-    let mut fetch = FetchOptions::new();
-    fetch.remote_callbacks(callbacks);
+        let mut builder = RepoBuilder::new();
+        builder
+            .bare(true)
+            .clone_local(CloneLocal::None)
+            .fetch_options(fetch);
+        builder
+            .clone(source, destination)
+            .map_err(|error| git_error("git clone", error))?;
+    }
 
-    let mut builder = RepoBuilder::new();
-    builder
-        .bare(true)
-        .clone_local(CloneLocal::None)
-        .fetch_options(fetch);
-    builder
-        .clone(source, destination)
-        .map_err(|error| git_error("git clone", error))?;
+    // Notes are not part of the default clone refspec. A missing sidecar is
+    // normal for plain Git repositories, so a fetch failure is not fatal.
+    if let Ok(repo) = Repository::open(destination) {
+        if let Ok(mut remote) = repo.find_remote("origin") {
+            let callbacks = callbacks(token.as_deref(), username, &rejected);
+            let mut fetch = FetchOptions::new();
+            fetch.remote_callbacks(callbacks);
+            let refspec = format!("+{NOTES_REF}:{NOTES_REF}");
+            let _ = remote.fetch(&[refspec], Some(&mut fetch), None);
+        }
+    }
     Ok(())
 }
 
@@ -243,13 +257,21 @@ pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>, force: b
     let mut remote = repo
         .remote_anonymous(url)
         .map_err(|error| git_error("git push", error))?;
-    let refspec = if force {
-        format!("+refs/heads/{branch}:refs/heads/{branch}")
+    let mut refspecs = Vec::new();
+    if force {
+        refspecs.push(format!("+refs/heads/{branch}:refs/heads/{branch}"));
     } else {
-        format!("refs/heads/{branch}:refs/heads/{branch}")
-    };
+        refspecs.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
+    }
+    // Notes are rewritten on every export, so they are always force-pushed
+    // alongside the branch. The export contains the whole ancestor history,
+    // which keeps the notes tree complete.
+    if repo.find_reference(NOTES_REF).is_ok() {
+        refspecs.push(format!("+{NOTES_REF}:{NOTES_REF}"));
+    }
+    let refspecs = refspecs.iter().map(String::as_str).collect::<Vec<_>>();
     remote
-        .push(&[refspec], Some(&mut options))
+        .push(&refspecs, Some(&mut options))
         .map_err(|error| git_error("git push", error))?;
 
     let rejected = rejected.lock().unwrap_or_else(|error| error.into_inner());
