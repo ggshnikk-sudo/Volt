@@ -1592,6 +1592,7 @@ fn run(
                             .set("sha", volt::git::to_hex(&summary.git_sha))
                     )
                 );
+                print_git_tags(*locale, summary.tags);
                 print_git_fidelity(*locale, summary.metadata);
             }
             GitAction::Fetch {
