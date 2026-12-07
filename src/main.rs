@@ -759,6 +759,86 @@ fn run(
                 }
             }
         }
+        Command::Tag {
+            delete,
+            annotate,
+            message,
+            name,
+            source,
+        } => {
+            let mut repo = Repo::discover(&PathBuf::from("."))?;
+            apply_repo_locale(&repo, env_locale, global_locale, locale);
+            if delete {
+                let name = name.ok_or_else(|| {
+                    volt::error::Error::Config("tag --delete needs a name".to_string())
+                })?;
+                repo.delete_tag(&name)?;
+                println!(
+                    "{}",
+                    i18n::t(*locale, Key::TagDeleted, &Vars::new().set("name", &name))
+                );
+            } else if let Some(name) = name {
+                if annotate && message.is_none() {
+                    return Err(volt::error::Error::Config(
+                        "annotated tag needs --message".to_string(),
+                    ));
+                }
+                let source = source.as_deref().unwrap_or("HEAD");
+                let tag = repo.create_tag(&name, source, message.as_deref())?;
+                let kind = if tag.annotated {
+                    i18n::t(*locale, Key::TagAnnotated, &Vars::new())
+                } else {
+                    i18n::t(*locale, Key::TagLightweight, &Vars::new())
+                };
+                println!(
+                    "{}",
+                    i18n::t(
+                        *locale,
+                        Key::TagCreated,
+                        &Vars::new()
+                            .set("name", &tag.name)
+                            .set("id", hash::to_hex(&tag.commit[..8]))
+                            .set("kind", kind)
+                    )
+                );
+            } else {
+                if annotate || message.is_some() || source.is_some() {
+                    return Err(volt::error::Error::Config(
+                        "tag needs a name to create".to_string(),
+                    ));
+                }
+                let tags = repo.list_tags()?;
+                if tags.is_empty() {
+                    println!("{}", i18n::t(*locale, Key::NoTags, &Vars::new()));
+                }
+                for tag in tags {
+                    let kind = if tag.annotated {
+                        i18n::t(*locale, Key::TagAnnotated, &Vars::new())
+                    } else {
+                        i18n::t(*locale, Key::TagLightweight, &Vars::new())
+                    };
+                    let detail = tag
+                        .message
+                        .as_deref()
+                        .and_then(|message| message.lines().next())
+                        .filter(|line| !line.is_empty())
+                        .map(|line| format!("  {line}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{}",
+                        i18n::t(
+                            *locale,
+                            Key::TagListLine,
+                            &Vars::new()
+                                .set("name", &tag.name)
+                                .set("id", hash::to_hex(&tag.commit[..8]))
+                                .set("kind", kind)
+                                .set("detail", detail)
+                        )
+                    );
+                }
+            }
+        }
         Command::Checkout { branch } => {
             let mut repo = Repo::discover(&PathBuf::from("."))?;
             apply_repo_locale(&repo, env_locale, global_locale, locale);

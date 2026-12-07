@@ -172,6 +172,10 @@ volt commit -m "snapshot without caches"
 | `volt branch` | Список веток. | `volt branch` |
 | `volt branch <NAME>` | Создать ветку. | `volt branch feature` |
 | `volt branch -d <NAME>` | Удалить ветку. | `volt branch -d feature` |
+| `volt tag` | Список тегов с коммитом, типом и первой строкой сообщения. | `volt tag` |
+| `volt tag <NAME> [REF]` | Создать lightweight-тег на `HEAD` или указанном коммите/ветке/теге. | `volt tag v1.0.0` |
+| `volt tag -a <NAME> -m <MSG> [REF]` | Создать annotated-тег. `-m` без `-a` тоже делает тег annotated. | `volt tag -a v1.0.0 -m "release"` |
+| `volt tag -d <NAME>` | Удалить тег локально. | `volt tag -d v1.0.0` |
 | `volt checkout <BRANCH>` | Переключить HEAD и обновить рабочее дерево. | `volt checkout main` |
 | `volt merge <REF>` | Fast-forward или merge-коммит с ближайшим общим предком. | `volt merge feature` |
 | `volt merge -m <MSG>` | Сообщение merge-коммита. | `volt merge feature -m "merge feature"` |
@@ -264,10 +268,11 @@ volt commit -m "snapshot without caches"
 Репозиторий без notes импортируется с нейтральными метаданными, как раньше. Volt-ID при
 импорте всегда пересчитываются в отдельном домене хэша, а Git SHA хранятся в `git_sha_map`.
 Annotated- и lightweight-теги переносятся через `refs/tags/*`: аннотация (tagger, время,
-сообщение) хранится в `git_tags`, lightweight-тег остаётся только ref'ом. Вложенные теги
-разворачиваются до коммита; теги на tree/blob и коммиты вне переносимой истории
-пропускаются. `push` отправляет теги вместе с веткой, а перезапись существующего тега
-требует `--force`.
+сообщение) хранится в `git_tags`, lightweight-тег остаётся только ref'ом. Теги создаются
+командой `volt tag` (lightweight) или `volt tag -a -m` (annotated) и удаляются `volt tag -d`.
+Вложенные теги разворачиваются до коммита; теги на tree/blob и коммиты вне переносимой
+истории пропускаются. `push` отправляет теги вместе с веткой, а перезапись существующего
+тега требует `--force`.
 
 `volt git import <локальный путь>` импортирует всю историю предков. `volt git import <URL>`
 и `volt git clone` клонируют любой Git-URL через `libgit2` (`git2`) во временный

@@ -929,6 +929,11 @@ pub fn delete_ref(conn: &Connection, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn delete_git_tag(conn: &Connection, name: &str) -> Result<()> {
+    conn.execute("DELETE FROM git_tags WHERE name = ?1", params![name])?;
+    Ok(())
+}
+
 pub fn insert_merge_state(conn: &Connection, state: &MergeState) -> Result<()> {
     conn.execute(
         "INSERT INTO merge_state(id, ours, theirs, base, message, created_at)

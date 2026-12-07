@@ -62,6 +62,30 @@ pub enum Command {
         name: Option<String>,
     },
 
+    /// List tags, create one, or delete one with --delete.
+    Tag {
+        #[arg(
+            short = 'd',
+            long,
+            requires = "name",
+            conflicts_with_all = ["message", "source", "annotate"]
+        )]
+        delete: bool,
+
+        /// Create an annotated tag; requires --message.
+        #[arg(short = 'a', long, requires = "message")]
+        annotate: bool,
+
+        #[arg(short, long)]
+        message: Option<String>,
+
+        name: Option<String>,
+
+        /// Commit, branch or tag to tag; defaults to HEAD.
+        #[arg(value_name = "REF")]
+        source: Option<String>,
+    },
+
     /// Switch HEAD to a branch and update the worktree.
     Checkout { branch: String },
 
