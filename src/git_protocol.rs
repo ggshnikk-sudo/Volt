@@ -231,8 +231,11 @@ pub fn clone_bare(source: &str, destination: &Path, token: Option<&str>) -> Resu
             let callbacks = callbacks(token.as_deref(), username, &rejected);
             let mut fetch = FetchOptions::new();
             fetch.remote_callbacks(callbacks);
-            let refspec = format!("+{NOTES_REF}:{NOTES_REF}");
-            let _ = remote.fetch(&[refspec], Some(&mut fetch), None);
+            let refspecs = [
+                format!("+{NOTES_REF}:{NOTES_REF}"),
+                "+refs/tags/*:refs/tags/*".to_string(),
+            ];
+            let _ = remote.fetch(&refspecs, Some(&mut fetch), None);
         }
     }
     Ok(())
@@ -268,6 +271,22 @@ pub fn push(local: &Path, url: &str, branch: &str, token: Option<&str>, force: b
     // which keeps the notes tree complete.
     if repo.find_reference(NOTES_REF).is_ok() {
         refspecs.push(format!("+{NOTES_REF}:{NOTES_REF}"));
+    }
+    // Tags travel with the exported history. Only `--force` rewrites existing
+    // remote tags; otherwise a conflicting tag makes the push fail.
+    if let Ok(references) = repo.references_glob("refs/tags/*") {
+        let mut tags = references
+            .flatten()
+            .filter_map(|reference| reference.name().ok().map(str::to_owned))
+            .collect::<Vec<_>>();
+        tags.sort();
+        for tag in tags {
+            if force {
+                refspecs.push(format!("+{tag}:{tag}"));
+            } else {
+                refspecs.push(format!("{tag}:{tag}"));
+            }
+        }
     }
     let refspecs = refspecs.iter().map(String::as_str).collect::<Vec<_>>();
     remote

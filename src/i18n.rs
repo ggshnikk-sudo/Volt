@@ -163,6 +163,7 @@ pub enum Key {
     GitExported,
     GitImported,
     GitCloned,
+    GitTags,
     GitPushed,
     GitLossy,
     GitMetadata,
@@ -680,6 +681,8 @@ fn template(locale: Locale, key: Key) -> &'static str {
         (Locale::Ru, Key::GitCloned) => {
             "Клонировано коммитов по протоколу Git: {commits}; репозиторий Volt {path} ({sha})."
         }
+        (Locale::En, Key::GitTags) => "Tags: {tags}.",
+        (Locale::Ru, Key::GitTags) => "Тегов: {tags}.",
         (Locale::En, Key::GitPushed) => {
             "Pushed {commits} commit(s) to {url} on {branch} ({sha})."
         }

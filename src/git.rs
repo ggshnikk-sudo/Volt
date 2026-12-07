@@ -205,6 +205,17 @@ pub struct GitCommitData {
     pub message: String,
 }
 
+/// Annotated tag object. `object` is the tagged object and `kind` is its Git
+/// type (`commit`, `tree`, `blob` or `tag` for nested tags).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitTagData {
+    pub object: Sha,
+    pub kind: String,
+    pub tag: String,
+    pub tagger: Option<Ident>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeEntry {
     /// Git mode as written in the tree object (100644, 100755, 120000, 40000).
@@ -245,7 +256,7 @@ impl GitRepo {
         )?;
         fs::write(
             git_dir.join("description"),
-            "Volt lossy export (unmanaged repository)\n",
+            "Volt bridge export (unmanaged repository)\n",
         )?;
         Ok(Self { git_dir })
     }
@@ -381,6 +392,34 @@ impl GitRepo {
         self.write_bytes("commit", text.as_bytes())
     }
 
+    /// Write an annotated tag object. The tag name is stored inside the object
+    /// without the `refs/tags/` prefix.
+    pub fn write_tag(
+        &self,
+        target: &Sha,
+        kind: &str,
+        name: &str,
+        tagger: Option<&Ident>,
+        message: &str,
+    ) -> Result<Sha> {
+        if name.is_empty() || name.contains(['\n', '\r']) {
+            return Err(bad("invalid Git tag name"));
+        }
+        if !matches!(kind, "commit" | "tree" | "blob" | "tag") {
+            return Err(bad(format!("unsupported Git tag target type {kind}")));
+        }
+        let mut text = format!("object {}\ntype {}\ntag {}\n", to_hex(target), kind, name);
+        if let Some(tagger) = tagger {
+            text.push_str(&format!("tagger {}\n", format_ident(tagger)));
+        }
+        text.push('\n');
+        text.push_str(message);
+        if !message.ends_with('\n') {
+            text.push('\n');
+        }
+        self.write_bytes("tag", text.as_bytes())
+    }
+
     pub fn set_ref(&self, name: &str, sha: &Sha) -> Result<()> {
         if name == "HEAD" || !name.starts_with("refs/") || name.contains("..") {
             return Err(bad(format!("invalid ref name {name}")));
@@ -398,6 +437,60 @@ impl GitRepo {
             self.git_dir.join("HEAD"),
             format!("ref: refs/heads/{name}\n"),
         )?;
+        Ok(())
+    }
+
+    /// List refs under `prefix` (for example `refs/tags/`). Loose refs override
+    /// packed ones. This is used by the bridge to import tags, which libgit2 may
+    /// leave either packed or loose depending on how the repository was fetched.
+    pub fn list_refs(&self, prefix: &str) -> Result<Vec<(String, Sha)>> {
+        let mut refs = std::collections::BTreeMap::new();
+        let packed = self.git_dir.join("packed-refs");
+        if packed.is_file() {
+            for line in fs::read_to_string(&packed)?.lines() {
+                if line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let mut parts = line.splitn(2, ' ');
+                let (Some(sha), Some(name)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                if name.starts_with(prefix) {
+                    refs.insert(name.to_string(), from_hex(sha)?);
+                }
+            }
+        }
+        let root = self.git_dir.join(prefix);
+        if root.is_dir() {
+            self.collect_loose_refs(prefix, &root, &mut refs)?;
+        }
+        Ok(refs.into_iter().collect())
+    }
+
+    fn collect_loose_refs(
+        &self,
+        prefix: &str,
+        directory: &Path,
+        refs: &mut std::collections::BTreeMap<String, Sha>,
+    ) -> Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let name = entry
+                .file_name()
+                .to_str()
+                .ok_or_else(|| bad("non-UTF-8 Git ref name"))?
+                .to_string();
+            let full = format!("{prefix}{name}");
+            if file_type.is_dir() {
+                self.collect_loose_refs(&format!("{full}/"), &entry.path(), refs)?;
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            refs.insert(full.clone(), self.read_ref(&full)?);
+        }
         Ok(())
     }
 
@@ -621,6 +714,37 @@ impl GitRepo {
         })
     }
 
+    pub fn read_tag(&self, sha: &Sha) -> Result<GitTagData> {
+        let bytes = self.read_small(sha, "tag")?;
+        let text = String::from_utf8_lossy(&bytes);
+        let (header, message) = match text.find("\n\n") {
+            Some(index) => (&text[..index], text[index + 2..].to_string()),
+            None => (text.as_ref(), String::new()),
+        };
+        let mut object = None;
+        let mut kind = None;
+        let mut tag = None;
+        let mut tagger = None;
+        for line in header.lines() {
+            if let Some(value) = line.strip_prefix("object ") {
+                object = Some(from_hex(value.trim())?);
+            } else if let Some(value) = line.strip_prefix("type ") {
+                kind = Some(value.trim().to_string());
+            } else if let Some(value) = line.strip_prefix("tag ") {
+                tag = Some(value.trim().to_string());
+            } else if line.starts_with("tagger ") {
+                tagger = Some(Self::parse_ident(line, "tagger ")?);
+            }
+        }
+        Ok(GitTagData {
+            object: object.ok_or_else(|| bad("Git tag has no object"))?,
+            kind: kind.ok_or_else(|| bad("Git tag has no target type"))?,
+            tag: tag.ok_or_else(|| bad("Git tag has no name"))?,
+            tagger,
+            message,
+        })
+    }
+
     pub fn read_tree(&self, sha: &Sha) -> Result<Vec<TreeEntry>> {
         self.with_object(sha, "tree", |length, reader| {
             if length > MAX_SMALL_OBJECT {
@@ -788,5 +912,45 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "file.txt");
         assert_eq!(entries[0].sha, blob);
+    }
+
+    #[test]
+    fn annotated_tag_roundtrip_and_ref_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = GitRepo::init(dir.path(), "main").unwrap();
+        let blob = repo.write_bytes("blob", b"data").unwrap();
+        let tree = repo
+            .write_tree(&[TreeEntry {
+                mode: 0o100644,
+                name: "file.txt".to_string(),
+                sha: blob,
+            }])
+            .unwrap();
+        let ident = Ident {
+            name: "Volt".to_string(),
+            email: "volt@example.test".to_string(),
+            timestamp: 1_700_000_000,
+        };
+        let commit = repo
+            .write_commit(&tree, &[], &ident, &ident, "message")
+            .unwrap();
+        let tag = repo
+            .write_tag(&commit, "commit", "v1.0.0", Some(&ident), "release")
+            .unwrap();
+        repo.set_ref("refs/heads/main", &commit).unwrap();
+        repo.set_ref("refs/tags/v1.0.0", &tag).unwrap();
+        repo.set_ref("refs/tags/light", &commit).unwrap();
+
+        let tags = repo.list_refs("refs/tags/").unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].0, "refs/tags/light");
+        assert_eq!(tags[1].0, "refs/tags/v1.0.0");
+
+        let loaded = repo.read_tag(&tag).unwrap();
+        assert_eq!(loaded.object, commit);
+        assert_eq!(loaded.kind, "commit");
+        assert_eq!(loaded.tag, "v1.0.0");
+        assert_eq!(loaded.tagger.as_ref().unwrap().name, "Volt");
+        assert_eq!(loaded.message, "release\n");
     }
 }

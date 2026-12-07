@@ -2468,6 +2468,238 @@ fn git_push_force_replaces_unrelated_remote_history() {
 }
 
 #[test]
+fn git_tags_roundtrip_annotated_and_lightweight() {
+    use volt::git::{GitRepo, Ident};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"tagged").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("tag me").unwrap();
+
+    let source = dir.path().join("source.git");
+    let exported = repo
+        .git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    assert_eq!(exported.tags, 0);
+
+    let git = GitRepo::open(&source).unwrap();
+    let tagger = Ident {
+        name: "Tagger".to_string(),
+        email: "tagger@example.test".to_string(),
+        timestamp: 1_700_000_000,
+    };
+    let annotated = git
+        .write_tag(
+            &exported.git_sha,
+            "commit",
+            "v1.0.0",
+            Some(&tagger),
+            "release 1.0.0\n",
+        )
+        .unwrap();
+    git.set_ref("refs/tags/v1.0.0", &annotated).unwrap();
+    git.set_ref("refs/tags/light", &exported.git_sha).unwrap();
+    // Tags pointing at trees or blobs are not representable and must be skipped.
+    let tree = git.read_commit(&exported.git_sha).unwrap().tree;
+    git.set_ref("refs/tags/tree-only", &tree).unwrap();
+
+    let destination = dir.path().join("imported");
+    let summary = Repo::git_import(&source, &destination, "HEAD", Some("main"), None).unwrap();
+    assert_eq!(summary.tags, 2);
+
+    let db = rusqlite::Connection::open(destination.join(".volt/meta.sqlite3")).unwrap();
+    let (annotated_flag, tagger_name, email, message): (i64, String, String, String) = db
+        .query_row(
+            "SELECT annotated, tagger_name, tagger_email, message
+             FROM git_tags WHERE name = 'refs/tags/v1.0.0'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(annotated_flag, 1);
+    assert_eq!(tagger_name, "Tagger");
+    assert_eq!(email, "tagger@example.test");
+    assert_eq!(message, "release 1.0.0\n");
+    let light: i64 = db
+        .query_row(
+            "SELECT annotated FROM git_tags WHERE name = 'refs/tags/light'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(light, 0);
+    let skipped: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM git_tags WHERE name = 'refs/tags/tree-only'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(skipped, 0);
+
+    let mut imported = Repo::discover(&destination).unwrap();
+    // A bare tag name resolves to its commit for regular repository commands.
+    imported.restore("v1.0.0", &[], true).unwrap();
+
+    let reexport = dir.path().join("reexport.git");
+    let again = imported
+        .git_export(&reexport, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    assert_eq!(again.tags, 2);
+    let roundtrip = GitRepo::open(&reexport).unwrap();
+    let tag_sha = roundtrip.resolve_ref("refs/tags/v1.0.0").unwrap();
+    let data = roundtrip.read_tag(&tag_sha).unwrap();
+    assert_eq!(data.object, again.git_sha);
+    assert_eq!(data.tag, "v1.0.0");
+    assert_eq!(data.tagger.as_ref().unwrap().name, "Tagger");
+    assert_eq!(data.message, "release 1.0.0\n");
+    assert_eq!(
+        roundtrip.resolve_ref("refs/tags/light").unwrap(),
+        again.git_sha
+    );
+}
+
+#[test]
+fn git_push_transports_tags() {
+    use volt::git::{GitRepo, Ident};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"pushed tags").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("push tags").unwrap();
+
+    let source = dir.path().join("source.git");
+    let exported = repo
+        .git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    let tagger = Ident {
+        name: "Tagger".to_string(),
+        email: "tagger@example.test".to_string(),
+        timestamp: 1_700_000_000,
+    };
+    let git = GitRepo::open(&source).unwrap();
+    let tag = git
+        .write_tag(
+            &exported.git_sha,
+            "commit",
+            "v1.0.0",
+            Some(&tagger),
+            "release\n",
+        )
+        .unwrap();
+    git.set_ref("refs/tags/v1.0.0", &tag).unwrap();
+    git.set_ref("refs/tags/light", &exported.git_sha).unwrap();
+
+    let remote = dir.path().join("remote.git");
+    let bare = git2::Repository::init_bare(&remote).unwrap();
+    bare.set_head("refs/heads/main").unwrap();
+    drop(bare);
+    volt::git_protocol::push(&source, remote.to_str().unwrap(), "main", None, false).unwrap();
+
+    let pushed = git2::Repository::open(&remote).unwrap();
+    let tag_oid = pushed
+        .find_reference("refs/tags/v1.0.0")
+        .unwrap()
+        .target()
+        .unwrap();
+    let object = pushed
+        .find_object(tag_oid, Some(git2::ObjectType::Tag))
+        .unwrap();
+    let pushed_tag = object.as_tag().unwrap();
+    assert_eq!(pushed_tag.name(), Ok("v1.0.0"));
+    assert_eq!(pushed_tag.message(), Ok(Some("release\n")));
+    assert!(pushed.find_reference("refs/tags/light").is_ok());
+
+    // Rewriting an existing remote tag needs --force.
+    let second = dir.path().join("second.git");
+    let exported = repo
+        .git_export(&second, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    let git = GitRepo::open(&second).unwrap();
+    let tag = git
+        .write_tag(
+            &exported.git_sha,
+            "commit",
+            "v1.0.0",
+            Some(&tagger),
+            "rewritten\n",
+        )
+        .unwrap();
+    git.set_ref("refs/tags/v1.0.0", &tag).unwrap();
+    assert!(
+        volt::git_protocol::push(&second, remote.to_str().unwrap(), "main", None, false).is_err()
+    );
+    volt::git_protocol::push(&second, remote.to_str().unwrap(), "main", None, true).unwrap();
+    let reopened = git2::Repository::open(&remote).unwrap();
+    let tag_oid = reopened
+        .find_reference("refs/tags/v1.0.0")
+        .unwrap()
+        .target()
+        .unwrap();
+    let object = reopened
+        .find_object(tag_oid, Some(git2::ObjectType::Tag))
+        .unwrap();
+    assert_eq!(object.as_tag().unwrap().message(), Ok(Some("rewritten\n")));
+}
+
+#[test]
+fn git_clone_fetches_tags() {
+    use volt::git::{GitRepo, Ident};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"cloned tags").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("tagged clone").unwrap();
+
+    let source = dir.path().join("source.git");
+    let exported = repo
+        .git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    let tagger = Ident {
+        name: "Tagger".to_string(),
+        email: "tagger@example.test".to_string(),
+        timestamp: 1_700_000_000,
+    };
+    let git = GitRepo::open(&source).unwrap();
+    let tag = git
+        .write_tag(
+            &exported.git_sha,
+            "commit",
+            "v1.0.0",
+            Some(&tagger),
+            "release\n",
+        )
+        .unwrap();
+    git.set_ref("refs/tags/v1.0.0", &tag).unwrap();
+
+    let bare = dir.path().join("cloned.git");
+    volt::git_protocol::clone_bare(&git_file_url(&source), &bare, None).unwrap();
+    assert!(GitRepo::open(&bare)
+        .unwrap()
+        .resolve_ref("refs/tags/v1.0.0")
+        .is_ok());
+
+    let destination = dir.path().join("cloned");
+    let summary = Repo::git_import(&bare, &destination, "HEAD", Some("main"), None).unwrap();
+    assert_eq!(summary.tags, 1);
+    let db = rusqlite::Connection::open(destination.join(".volt/meta.sqlite3")).unwrap();
+    let tag_rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM git_tags WHERE name = 'refs/tags/v1.0.0'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tag_rows, 1);
+}
+
+#[test]
 fn git_protocol_commands_are_in_cli() {
     use clap::Parser;
     use volt::cli::Cli;

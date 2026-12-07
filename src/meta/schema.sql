@@ -130,6 +130,17 @@ CREATE TABLE IF NOT EXISTS refs (
     commit_id BLOB
 );
 
+-- Annotated tag metadata imported from Git. Lightweight tags have a refs/tags
+-- row but no row here; nested tags are flattened to their commit target.
+CREATE TABLE IF NOT EXISTS git_tags (
+    name         TEXT PRIMARY KEY,
+    annotated    INTEGER NOT NULL,
+    tagger_name  TEXT,
+    tagger_email TEXT,
+    tagger_time  INTEGER,
+    message      TEXT
+);
+
 -- Merge state. SQL is the only source of truth for an in-progress merge.
 CREATE TABLE IF NOT EXISTS merge_state (
     id         INTEGER PRIMARY KEY CHECK (id = 1),

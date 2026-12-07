@@ -39,6 +39,19 @@ pub struct CommitRow {
     pub created_at: i64,
 }
 
+/// Annotated tag metadata imported from Git. The target commit lives in the
+/// `refs` table as `refs/tags/<name>`; this row only carries the annotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitTagRow {
+    /// Full ref name, for example `refs/tags/v1.0.0`.
+    pub name: String,
+    pub annotated: bool,
+    pub tagger_name: Option<String>,
+    pub tagger_email: Option<String>,
+    pub tagger_time: Option<i64>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeState {
     pub ours: Hash,
@@ -529,6 +542,43 @@ impl Db {
             .collect()
     }
 
+    pub fn git_tag(&self, name: &str) -> Result<Option<GitTagRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT name, annotated, tagger_name, tagger_email, tagger_time, message
+             FROM git_tags WHERE name = ?1",
+        )?;
+        Ok(statement
+            .query_row(params![name], |row| {
+                Ok(GitTagRow {
+                    name: row.get(0)?,
+                    annotated: row.get(1)?,
+                    tagger_name: row.get(2)?,
+                    tagger_email: row.get(3)?,
+                    tagger_time: row.get(4)?,
+                    message: row.get(5)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn list_git_tags(&self) -> Result<Vec<GitTagRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT name, annotated, tagger_name, tagger_email, tagger_time, message
+             FROM git_tags ORDER BY name",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(GitTagRow {
+                name: row.get(0)?,
+                annotated: row.get(1)?,
+                tagger_name: row.get(2)?,
+                tagger_email: row.get(3)?,
+                tagger_time: row.get(4)?,
+                message: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn pack_location(&self, hash: &Hash) -> Result<Option<PackLocation>> {
         let mut statement = self
             .conn
@@ -843,6 +893,28 @@ pub fn set_ref(conn: &Connection, name: &str, commit: &Hash) -> Result<()> {
         "INSERT INTO refs(name, commit_id) VALUES (?1, ?2)
          ON CONFLICT(name) DO UPDATE SET commit_id = excluded.commit_id",
         params![name, &commit[..]],
+    )?;
+    Ok(())
+}
+
+pub fn upsert_git_tag(conn: &Connection, tag: &GitTagRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO git_tags(name, annotated, tagger_name, tagger_email, tagger_time, message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET
+             annotated = excluded.annotated,
+             tagger_name = excluded.tagger_name,
+             tagger_email = excluded.tagger_email,
+             tagger_time = excluded.tagger_time,
+             message = excluded.message",
+        params![
+            tag.name,
+            tag.annotated,
+            tag.tagger_name,
+            tag.tagger_email,
+            tag.tagger_time,
+            tag.message
+        ],
     )?;
     Ok(())
 }
