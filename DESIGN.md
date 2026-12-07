@@ -281,8 +281,11 @@ Git-коммита. Формат note (`volt-bridge-v1\0`, `src/git_bridge.rs`) 
 `volt git clone <URL> <DEST>` и `volt git push <URL>` используют `libgit2` через crate `git2`
 для smart HTTP(S), SSH и локальных Git-путей. Хостинг не зашит в код: URL разбирается на
 схему, хост и необязательного пользователя. Clone создаёт временный bare-репозиторий, после
-чего best-effort подтягивает `refs/notes/volt` и импортирует историю тем же путём; push
-экспортирует историю Volt во временный bare и отправляет ветку вместе с force-pushed notes.
+чего best-effort подтягивает `refs/notes/volt` и `refs/tags/*` и импортирует историю тем же
+путём; push экспортирует историю Volt во временный bare и отправляет ветку вместе с
+force-pushed notes и тегами. Теги хранятся как `refs/tags/*`, а аннотация annotated-тега
+(tagger, время, сообщение) — в аддитивной таблице `git_tags`; lightweight-тег остаётся
+только ref'ом. Перезапись существующего тега на remote требует `--force`.
 Креденшелы берутся из `--token-env`/`VOLT_GIT_TOKEN`, OS keyring для хоста из URL,
 `VOLT_SSH_KEY`/`VOLT_SSH_PASSPHRASE` или SSH-агента. В argv и `.volt` секреты не попадают.
 Packed objects читаются bounded-memory: недельтифицированные объекты идут zlib-потоком,
@@ -306,9 +309,10 @@ Packed objects читаются bounded-memory: недельтифицирова
   для criss-cross; конфликт разрешается редактированием файла и `volt add`.
 - Шифрование bundle есть, но пароль пока только из env; интерактивный ввод с терминала ещё не реализован.
 - Реестр копий выбирает по доступности/свежести, но не измеряет сетевую задержку и не возобновляет прерванную загрузку.
-- Git-мост сохраняет mode, uid/gid, mtime, xattrs и Windows-атрибуты через `refs/notes/volt`;
-  plain Git без notes импортируется нейтрально. submodules, annotated tags и не-UTF-8 имена в
-  Git-дереве пока не поддерживаются. Родной формат Volt от этого не зависит.
+- Git-мост сохраняет mode, uid/gid, mtime, xattrs и Windows-атрибуты через `refs/notes/volt`,
+  а annotated- и lightweight-теги — через `refs/tags/*` и `git_tags`; plain Git без notes
+  импортируется нейтрально. submodules и не-UTF-8 имена в Git-дереве пока не поддерживаются.
+  Родной формат Volt от этого не зависит.
 - ignores и submodule — вне области v1.
 
 ## 11. UX-договорённости

@@ -299,6 +299,16 @@ fn print_git_export(locale: Locale, summary: &GitExportSummary, destination: &Pa
     );
     let _ = summary.objects;
     let _ = summary.bytes;
+    print_git_tags(locale, summary.tags);
+}
+
+fn print_git_tags(locale: Locale, tags: usize) {
+    if tags > 0 {
+        println!(
+            "{}",
+            i18n::t(locale, Key::GitTags, &Vars::new().set("tags", tags))
+        );
+    }
 }
 
 fn print_git_import(locale: Locale, summary: &GitImportSummary, destination: &Path) {
@@ -316,6 +326,7 @@ fn print_git_import(locale: Locale, summary: &GitImportSummary, destination: &Pa
     let _ = summary.files;
     let _ = summary.symlinks;
     let _ = summary.dirs;
+    print_git_tags(locale, summary.tags);
 }
 
 fn print_git_cloned(locale: Locale, summary: &GitImportSummary, destination: &Path) {
@@ -330,6 +341,7 @@ fn print_git_cloned(locale: Locale, summary: &GitImportSummary, destination: &Pa
                 .set("path", destination.display())
         )
     );
+    print_git_tags(locale, summary.tags);
 }
 
 fn print_git_fidelity(locale: Locale, metadata: bool) {

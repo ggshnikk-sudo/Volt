@@ -14,13 +14,13 @@ use crate::chunking;
 use crate::config::{Config, CONFIG_FILE, FORMAT_VERSION};
 use crate::delta;
 use crate::error::{Error, Result};
-use crate::git::{GitRepo, Ident, Sha, TreeEntry};
+use crate::git::{GitRepo, GitTagData, Ident, Sha, TreeEntry};
 use crate::git_bridge::{self, BridgeMetadata, NotesWriter};
 use crate::git_remote;
 use crate::hash::{self, FileIdBuilder, Hash};
 use crate::history::{self, Change};
 use crate::i18n::Locale;
-use crate::meta::db::{self, CommitRow, Db, EntryRow, MergeState, PackLocation};
+use crate::meta::db::{self, CommitRow, Db, EntryRow, GitTagRow, MergeState, PackLocation};
 use crate::meta::metadata::{self, FileMeta, Kind};
 use crate::store::bundle::{self, BundleEntryKind, BundleReport, BundleWriter};
 use crate::store::chunks::{ChunkStatus, ChunkStore};
@@ -202,6 +202,8 @@ pub struct GitExportSummary {
     pub volt_commit: Hash,
     /// True when full metadata travelled through `refs/notes/volt`.
     pub metadata: bool,
+    /// Tags exported because their target commit is part of this export.
+    pub tags: usize,
 }
 
 #[derive(Debug)]
@@ -215,6 +217,8 @@ pub struct GitImportSummary {
     pub volt_commit: Hash,
     /// True when full metadata was restored from `refs/notes/volt`.
     pub metadata: bool,
+    /// Tags imported because their target commit is part of this history.
+    pub tags: usize,
 }
 
 #[derive(Debug, Default)]
@@ -988,6 +992,10 @@ impl Repo {
         }
         if input.starts_with("refs/") {
             return Err(Error::CommitNotFound(input.to_string()));
+        }
+        // Tags are stored as refs too, so a bare tag name can address a commit.
+        if let Some(commit) = self.db.ref_get(&format!("refs/tags/{input}"))? {
+            return Ok(commit);
         }
 
         let needle = input.to_ascii_lowercase();
@@ -1848,8 +1856,46 @@ impl Repo {
             Ok(())
         })?;
         git.set_ref(&format!("refs/heads/{branch}"), &git_sha)?;
-        if let Some(ident) = notes_ident {
-            notes.finish(&ident)?;
+        if let Some(ident) = notes_ident.as_ref() {
+            notes.finish(ident)?;
+        }
+
+        // Tags travel with the exported history. Tags pointing outside it are
+        // skipped rather than failing the whole export.
+        let mut tags = 0usize;
+        for (refname, volt_target) in self.db.list_refs("refs/tags/")? {
+            let Some(target_sha) = commit_shas.get(&volt_target).copied() else {
+                continue;
+            };
+            let Some(short) = refname.strip_prefix("refs/tags/") else {
+                continue;
+            };
+            let row = self.db.git_tag(&refname)?;
+            let tag_sha = match row {
+                Some(row) if row.annotated => {
+                    let tagger = match (row.tagger_name, row.tagger_time) {
+                        (Some(name), Some(timestamp)) => Some(Ident {
+                            name,
+                            email: row
+                                .tagger_email
+                                .filter(|email| !email.is_empty())
+                                .unwrap_or_else(|| email.clone()),
+                            timestamp,
+                        }),
+                        _ => None,
+                    };
+                    git.write_tag(
+                        &target_sha,
+                        "commit",
+                        short,
+                        tagger.as_ref(),
+                        row.message.as_deref().unwrap_or_default(),
+                    )?
+                }
+                _ => target_sha,
+            };
+            git.set_ref(&refname, &tag_sha)?;
+            tags += 1;
         }
 
         Ok(GitExportSummary {
@@ -1860,6 +1906,7 @@ impl Repo {
             git_sha,
             volt_commit,
             metadata: !notes.is_empty(),
+            tags,
         })
     }
 
@@ -1910,6 +1957,7 @@ impl Repo {
             git_sha: tip,
             volt_commit: [0; 32],
             metadata: full_metadata,
+            tags: 0,
         };
 
         for sha in &order {
@@ -2002,7 +2050,77 @@ impl Repo {
             summary.commits += 1;
         }
         repo.set_head_ref(&format!("refs/heads/{branch}"))?;
+        summary.tags = Self::git_import_tags(&mut repo, &git, &by_git)?;
         Ok(summary)
+    }
+
+    /// Import tags whose target commit is part of the imported history. Annotated
+    /// tags keep their tagger and message in `git_tags`; lightweight tags only get
+    /// a ref. Nested tags are flattened to their commit target, and tags pointing
+    /// at trees, blobs or commits outside the imported history are skipped.
+    fn git_import_tags(
+        repo: &mut Repo,
+        git: &GitRepo,
+        by_git: &HashMap<Sha, Hash>,
+    ) -> Result<usize> {
+        let mut imported = 0usize;
+        for (refname, tip) in git.list_refs("refs/tags/")? {
+            if refname.strip_prefix("refs/tags/").is_none_or(str::is_empty) {
+                continue;
+            }
+            let mut current = tip;
+            let mut annotation: Option<GitTagData> = None;
+            let mut target_kind = "commit".to_string();
+            for _ in 0..16 {
+                match git.read_tag(&current) {
+                    Ok(tag) => {
+                        let kind = tag.kind.clone();
+                        current = tag.object;
+                        if annotation.is_none() {
+                            annotation = Some(tag);
+                        }
+                        if kind == "tag" {
+                            continue;
+                        }
+                        target_kind = kind;
+                        break;
+                    }
+                    // A lightweight tag ref points straight at the object.
+                    Err(_) => break,
+                }
+            }
+            if target_kind != "commit" {
+                continue;
+            }
+            let Some(volt_target) = by_git.get(&current).copied() else {
+                continue;
+            };
+            let row = match annotation {
+                Some(tag) => GitTagRow {
+                    name: refname.clone(),
+                    annotated: true,
+                    tagger_name: tag.tagger.as_ref().map(|ident| ident.name.clone()),
+                    tagger_email: tag.tagger.as_ref().map(|ident| ident.email.clone()),
+                    tagger_time: tag.tagger.as_ref().map(|ident| ident.timestamp),
+                    message: Some(tag.message),
+                },
+                None => GitTagRow {
+                    name: refname.clone(),
+                    annotated: false,
+                    tagger_name: None,
+                    tagger_email: None,
+                    tagger_time: None,
+                    message: None,
+                },
+            };
+            repo.db.transaction(|conn| {
+                db::set_ref(conn, &refname, &volt_target)?;
+                db::upsert_git_tag(conn, &row)?;
+                Ok(())
+            })?;
+            imported += 1;
+        }
+        Ok(imported)
     }
 
     /// Open an empty initialized repository for import, or create a new one.
@@ -2157,6 +2275,7 @@ impl Repo {
             git_sha,
             volt_commit: [0; 32],
             metadata: false,
+            tags: 0,
         };
 
         repo.add_all()?;
