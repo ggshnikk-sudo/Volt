@@ -2562,6 +2562,92 @@ fn git_tags_roundtrip_annotated_and_lightweight() {
 }
 
 #[test]
+fn native_tags_flow_through_git_bridge() {
+    use volt::git::GitRepo;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let mut repo = Repo::init(&root).unwrap();
+    fs::write(root.join("data.bin"), b"native tags").unwrap();
+    repo.add(std::slice::from_ref(&root)).unwrap();
+    repo.commit("base").unwrap();
+
+    let light = repo.create_tag("v0", "HEAD", None).unwrap();
+    assert!(!light.annotated);
+    let annotated = repo.create_tag("v1", "HEAD", Some("release 1\n")).unwrap();
+    assert!(annotated.annotated);
+    assert_eq!(annotated.commit, light.commit);
+    assert!(repo.create_tag("v1", "HEAD", None).is_err());
+    assert!(repo.create_tag("bad name", "HEAD", None).is_err());
+    assert!(repo.create_tag("empty", "HEAD", Some("  ")).is_err());
+    assert_eq!(repo.list_tags().unwrap().len(), 2);
+
+    // A tag name resolves to its commit for regular repository commands.
+    repo.restore("v1", &[], true).unwrap();
+
+    let source = dir.path().join("source.git");
+    let exported = repo
+        .git_export(&source, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    assert_eq!(exported.tags, 2);
+    let git = GitRepo::open(&source).unwrap();
+    let tag_sha = git.resolve_ref("refs/tags/v1").unwrap();
+    let data = git.read_tag(&tag_sha).unwrap();
+    assert_eq!(data.tag, "v1");
+    assert_eq!(data.object, exported.git_sha);
+    assert_eq!(data.message, "release 1\n");
+    assert_eq!(
+        git.resolve_ref("refs/tags/v0").unwrap(),
+        exported.git_sha,
+        "lightweight tags point straight at the commit"
+    );
+
+    let destination = dir.path().join("imported");
+    let summary = Repo::git_import(&source, &destination, "HEAD", Some("main"), None).unwrap();
+    assert_eq!(summary.tags, 2);
+    let imported = Repo::discover(&destination).unwrap();
+    let tags = imported.list_tags().unwrap();
+    assert_eq!(tags.len(), 2);
+    let v1 = tags.iter().find(|tag| tag.name == "v1").unwrap();
+    assert!(v1.annotated);
+    assert_eq!(v1.message.as_deref(), Some("release 1\n"));
+    assert!(!tags.iter().find(|tag| tag.name == "v0").unwrap().annotated);
+
+    // Deletion removes the local ref and its annotation; export follows.
+    repo.delete_tag("v0").unwrap();
+    assert_eq!(repo.list_tags().unwrap().len(), 1);
+    assert!(repo.delete_tag("v0").is_err());
+
+    let second = dir.path().join("second.git");
+    let reexported = repo
+        .git_export(&second, "HEAD", Some("main"), Some("volt@example.test"))
+        .unwrap();
+    assert_eq!(reexported.tags, 1);
+    assert!(GitRepo::open(&second)
+        .unwrap()
+        .resolve_ref("refs/tags/v0")
+        .is_err());
+    assert!(Repo::discover(&destination)
+        .unwrap()
+        .restore("v0", &[], true)
+        .is_ok());
+}
+
+#[test]
+fn tag_commands_are_in_cli() {
+    use clap::Parser;
+    use volt::cli::Cli;
+
+    assert!(Cli::try_parse_from(["volt", "tag"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "tag", "v1"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "tag", "v1", "main"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "tag", "-a", "v1", "-m", "release"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "tag", "-d", "v1"]).is_ok());
+    assert!(Cli::try_parse_from(["volt", "tag", "-d", "v1", "main"]).is_err());
+    assert!(Cli::try_parse_from(["volt", "tag", "-a", "v1"]).is_err());
+}
+
+#[test]
 fn git_push_transports_tags() {
     use volt::git::{GitRepo, Ident};
 

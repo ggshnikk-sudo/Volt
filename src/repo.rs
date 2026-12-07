@@ -62,6 +62,42 @@ fn branch_ref(name: &str) -> Result<String> {
     Ok(format!("refs/heads/{short}"))
 }
 
+fn tag_ref(name: &str) -> Result<String> {
+    let short = name.strip_prefix("refs/tags/").unwrap_or(name);
+    validate_tag_name(short)?;
+    Ok(format!("refs/tags/{short}"))
+}
+
+fn validate_tag_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name == "HEAD"
+        || name == "@"
+        || name.starts_with('-')
+        || name.starts_with('.')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name.chars().any(|character| {
+            character.is_whitespace()
+                || character.is_control()
+                || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+    {
+        return Err(Error::InvalidRef(name.to_string()));
+    }
+    Ok(())
+}
+
+fn short_tag(full: &str) -> String {
+    full.strip_prefix("refs/tags/").unwrap_or(full).to_string()
+}
+
 fn short_branch(full: &str) -> String {
     full.strip_prefix("refs/heads/").unwrap_or(full).to_string()
 }
@@ -169,6 +205,23 @@ pub struct MergeSummary {
 pub struct BranchSummary {
     pub name: String,
     pub commit: Hash,
+}
+
+/// A tag stored in the native Volt repository. Lightweight tags only exist as
+/// `refs/tags/*`; annotated tags also carry a message in `git_tags`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagEntry {
+    pub name: String,
+    pub commit: Hash,
+    pub annotated: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct TagSummary {
+    pub name: String,
+    pub commit: Hash,
+    pub annotated: bool,
 }
 
 #[derive(Debug, Default)]
@@ -973,6 +1026,82 @@ impl Repo {
             .into_iter()
             .map(|(name, commit)| (short_branch(&name), commit))
             .collect())
+    }
+
+    /// Create a tag at `source`. A message makes the tag annotated; without one
+    /// it stays lightweight. Both kinds live in `refs/tags/*` and travel through
+    /// the Git bridge.
+    pub fn create_tag(
+        &mut self,
+        name: &str,
+        source: &str,
+        message: Option<&str>,
+    ) -> Result<TagSummary> {
+        let name = name.strip_prefix("refs/tags/").unwrap_or(name).to_string();
+        let full = tag_ref(&name)?;
+        if self.db.ref_get(&full)?.is_some() {
+            return Err(Error::Config(format!("tag {name} already exists")));
+        }
+        let commit = self.resolve_commit(source)?;
+        let annotated = message.is_some();
+        if let Some(message) = message {
+            if message.trim().is_empty() {
+                return Err(Error::Config(
+                    "annotated tag message must not be empty".to_string(),
+                ));
+            }
+        }
+        let row = GitTagRow {
+            name: full.clone(),
+            annotated,
+            tagger_name: annotated.then(|| self.author()),
+            tagger_email: if annotated {
+                std::env::var("VOLT_GIT_EMAIL").ok()
+            } else {
+                None
+            },
+            tagger_time: annotated.then(db::now_secs),
+            message: message.map(str::to_string),
+        };
+        self.db.transaction(|conn| {
+            db::set_ref(conn, &full, &commit)?;
+            db::upsert_git_tag(conn, &row)?;
+            Ok(())
+        })?;
+        Ok(TagSummary {
+            name,
+            commit,
+            annotated,
+        })
+    }
+
+    pub fn delete_tag(&mut self, name: &str) -> Result<()> {
+        let name = name.strip_prefix("refs/tags/").unwrap_or(name);
+        let full = tag_ref(name)?;
+        if self.db.ref_get(&full)?.is_none() {
+            return Err(Error::Config(format!("tag {name} not found")));
+        }
+        self.db.transaction(|conn| {
+            db::delete_ref(conn, &full)?;
+            db::delete_git_tag(conn, &full)?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn list_tags(&self) -> Result<Vec<TagEntry>> {
+        let mut tags = Vec::new();
+        for (refname, commit) in self.db.list_refs("refs/tags/")? {
+            let row = self.db.git_tag(&refname)?;
+            let annotated = row.as_ref().is_some_and(|row| row.annotated);
+            tags.push(TagEntry {
+                name: short_tag(&refname),
+                commit,
+                annotated,
+                message: row.and_then(|row| row.message),
+            });
+        }
+        Ok(tags)
     }
 
     fn resolve_commit(&self, input: &str) -> Result<Hash> {
