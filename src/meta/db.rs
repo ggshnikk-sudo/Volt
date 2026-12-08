@@ -24,6 +24,8 @@ pub struct EntryRow {
     pub size: u64,
     pub symlink_target: Option<String>,
     pub xattrs: Option<Vec<u8>>,
+    /// Git submodule (gitlink) commit SHA. Present only for `kind = "gitlink"`.
+    pub gitlink_sha: Option<[u8; 20]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +98,24 @@ fn git_sha(bytes: Vec<u8>, label: &str) -> Result<[u8; 20]> {
         .map_err(|_| Error::Config(format!("{label} with wrong length in SQL")))
 }
 
+/// `CREATE TABLE IF NOT EXISTS` cannot add a column to an existing database, so
+/// new bridge fields are applied with an additive `ALTER TABLE` on open.
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = statement.query_map([], |row| row.get::<_, String>(1))?;
+    let mut present = false;
+    for name in names {
+        if name? == column {
+            present = true;
+            break;
+        }
+    }
+    if !present {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -105,6 +125,10 @@ impl Db {
              PRAGMA busy_timeout=5000;",
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        // Additive bridge columns for databases created before gitlinks.
+        ensure_column(&conn, "entries", "gitlink_sha", "BLOB")?;
+        ensure_column(&conn, "tree_entries", "gitlink_sha", "BLOB")?;
+        ensure_column(&conn, "merge_entries", "gitlink_sha", "BLOB")?;
         Ok(Self { conn })
     }
 
@@ -162,7 +186,7 @@ impl Db {
 
     pub fn list_entries(&self) -> Result<Vec<EntryRow>> {
         self.query_entries(
-            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs
+            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
              FROM entries ORDER BY path",
             [],
         )
@@ -170,7 +194,7 @@ impl Db {
 
     pub fn tree_entries(&self, tree_id: &Hash) -> Result<Vec<EntryRow>> {
         self.query_entries(
-            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs
+            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
              FROM tree_entries WHERE tree_id = ?1 ORDER BY path",
             params![&tree_id[..]],
         )
@@ -191,6 +215,9 @@ impl Db {
                     size: row.get::<_, i64>(7)? as u64,
                     symlink_target: row.get(8)?,
                     xattrs: row.get(9)?,
+                    gitlink_sha: row
+                        .get::<_, Option<Vec<u8>>>(10)?
+                        .and_then(|bytes| bytes.try_into().ok()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -648,7 +675,7 @@ impl Db {
     /// Side: 0 = merge base, 1 = ours, 2 = theirs.
     pub fn merge_entry(&self, path: &str, side: u8) -> Result<Option<EntryRow>> {
         let rows = self.query_entries(
-            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs
+            "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
              FROM merge_entries WHERE path = ?1 AND side = ?2",
             params![path, side as i64],
         )?;
@@ -784,8 +811,8 @@ pub fn upsert_entry(
     let file_blob = file_id.map(|hash| &hash[..]);
     conn.execute(
         "INSERT INTO entries(
-             path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
          ON CONFLICT(path) DO UPDATE SET
              file_id = excluded.file_id,
              kind = excluded.kind,
@@ -796,6 +823,7 @@ pub fn upsert_entry(
              size = excluded.size,
              symlink_target = excluded.symlink_target,
              xattrs = excluded.xattrs,
+             gitlink_sha = NULL,
              updated_at = excluded.updated_at",
         params![
             path,
@@ -840,8 +868,8 @@ pub fn insert_tree(conn: &Connection, id: &Hash, entries: &[EntryRow]) -> Result
     for entry in entries {
         conn.execute(
             "INSERT OR REPLACE INTO tree_entries(
-                 tree_id, path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 tree_id, path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &id[..],
                 entry.path,
@@ -853,7 +881,8 @@ pub fn insert_tree(conn: &Connection, id: &Hash, entries: &[EntryRow]) -> Result
                 entry.mtime_ns,
                 entry.size as i64,
                 entry.symlink_target.as_deref(),
-                entry.xattrs.as_deref()
+                entry.xattrs.as_deref(),
+                entry.gitlink_sha.as_ref().map(|sha| sha.as_slice())
             ],
         )?;
     }
@@ -968,8 +997,8 @@ pub fn insert_merge_conflict(conn: &Connection, path: &str, reason: &str) -> Res
 pub fn insert_merge_entry(conn: &Connection, path: &str, side: u8, entry: &EntryRow) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO merge_entries(
-             path, side, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             path, side, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             path,
             side as i64,
@@ -981,7 +1010,8 @@ pub fn insert_merge_entry(conn: &Connection, path: &str, side: u8, entry: &Entry
             entry.mtime_ns,
             entry.size as i64,
             entry.symlink_target.as_deref(),
-            entry.xattrs.as_deref()
+            entry.xattrs.as_deref(),
+            entry.gitlink_sha.as_ref().map(|sha| sha.as_slice())
         ],
     )?;
     Ok(())
@@ -1007,8 +1037,8 @@ pub fn clear_merge(conn: &Connection) -> Result<()> {
 pub fn upsert_entry_row(conn: &Connection, entry: &EntryRow) -> Result<()> {
     conn.execute(
         "INSERT INTO entries(
-             path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(path) DO UPDATE SET
              file_id = excluded.file_id,
              kind = excluded.kind,
@@ -1019,6 +1049,7 @@ pub fn upsert_entry_row(conn: &Connection, entry: &EntryRow) -> Result<()> {
              size = excluded.size,
              symlink_target = excluded.symlink_target,
              xattrs = excluded.xattrs,
+             gitlink_sha = excluded.gitlink_sha,
              updated_at = excluded.updated_at",
         params![
             entry.path,
@@ -1031,6 +1062,7 @@ pub fn upsert_entry_row(conn: &Connection, entry: &EntryRow) -> Result<()> {
             entry.size as i64,
             entry.symlink_target.as_deref(),
             entry.xattrs.as_deref(),
+            entry.gitlink_sha.as_ref().map(|sha| sha.as_slice()),
             now_secs()
         ],
     )?;

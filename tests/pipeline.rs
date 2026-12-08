@@ -2562,6 +2562,98 @@ fn git_tags_roundtrip_annotated_and_lightweight() {
 }
 
 #[test]
+fn git_submodule_gitlinks_roundtrip() {
+    use volt::git::{GitRepo, Ident, TreeEntry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("submodule.git");
+    let git = GitRepo::init(&source, "main").unwrap();
+    let ident = Ident {
+        name: "Volt".to_string(),
+        email: "volt@example.test".to_string(),
+        timestamp: 1_700_000_000,
+    };
+    let readme = git.write_bytes("blob", b"parent\n").unwrap();
+    let modules = git
+        .write_bytes(
+            "blob",
+            b"[submodule \"vendor\"]\n\tpath = vendor\n\turl = https://example.test/vendor.git\n",
+        )
+        .unwrap();
+    let inner_blob = git.write_bytes("blob", b"inner\n").unwrap();
+    let inner_tree = git
+        .write_tree(&[TreeEntry {
+            mode: 0o100644,
+            name: "inner.txt".to_string(),
+            sha: inner_blob,
+        }])
+        .unwrap();
+    let inner_commit = git
+        .write_commit(&inner_tree, &[], &ident, &ident, "submodule commit")
+        .unwrap();
+    let tree = git
+        .write_tree(&[
+            TreeEntry {
+                mode: 0o100644,
+                name: ".gitmodules".to_string(),
+                sha: modules,
+            },
+            TreeEntry {
+                mode: 0o100644,
+                name: "README.md".to_string(),
+                sha: readme,
+            },
+            TreeEntry {
+                mode: 0o160000,
+                name: "vendor".to_string(),
+                sha: inner_commit,
+            },
+        ])
+        .unwrap();
+    let commit = git
+        .write_commit(&tree, &[], &ident, &ident, "parent commit")
+        .unwrap();
+    git.set_ref("refs/heads/main", &commit).unwrap();
+
+    let destination = dir.path().join("imported");
+    let summary = Repo::git_import(&source, &destination, "HEAD", Some("main"), None).unwrap();
+    assert_eq!(summary.files, 2, "the gitlink is not a regular file");
+    assert_eq!(summary.dirs, 0);
+
+    let mut imported = Repo::discover(&destination).unwrap();
+    let entries = imported.list_entries().unwrap();
+    let link = entries.iter().find(|entry| entry.path == "vendor").unwrap();
+    assert_eq!(link.kind, "gitlink");
+    assert_eq!(link.mode, 0o160000);
+    assert_eq!(link.gitlink_sha, Some(inner_commit));
+    assert!(destination.join("vendor").is_dir());
+    assert!(
+        imported.status().unwrap().is_clean(),
+        "an imported submodule must not look dirty"
+    );
+
+    let exported_path = dir.path().join("reexported.git");
+    let reexported = imported
+        .git_export(
+            &exported_path,
+            "HEAD",
+            Some("main"),
+            Some("volt@example.test"),
+        )
+        .unwrap();
+    assert_eq!(reexported.commits, 1);
+    let out = GitRepo::open(&exported_path).unwrap();
+    let out_commit = out.read_commit(&reexported.git_sha).unwrap();
+    let out_tree = out.read_tree(&out_commit.tree).unwrap();
+    let link = out_tree
+        .iter()
+        .find(|entry| entry.name == "vendor")
+        .expect("exported gitlink");
+    assert_eq!(link.mode, 0o160000);
+    assert_eq!(link.sha, inner_commit);
+}
+
+#[test]
 fn native_tags_flow_through_git_bridge() {
     use volt::git::GitRepo;
 

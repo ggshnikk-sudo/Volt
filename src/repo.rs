@@ -295,6 +295,10 @@ impl GitImportedEntry {
     fn is_symlink(&self) -> bool {
         self.mode == 0o120000
     }
+
+    fn is_gitlink(&self) -> bool {
+        self.mode == 0o160000
+    }
 }
 
 #[derive(Debug, Default)]
@@ -521,6 +525,7 @@ impl Repo {
         let mut summary = AddSummary::default();
         let mut targets = Vec::new();
         let ignores = VoltIgnore::load(&self.root)?;
+        let gitlinks = self.gitlink_paths()?;
 
         for path in paths {
             let abs = self.absolutize(path);
@@ -538,6 +543,13 @@ impl Repo {
                 {
                     let walker = WalkDir::new(&abs).into_iter().filter_entry(|entry| {
                         if entry.path().starts_with(&self.volt_dir) {
+                            return false;
+                        }
+                        let Ok(relative) = entry.path().strip_prefix(&self.root) else {
+                            return true;
+                        };
+                        let relative = relative.to_string_lossy().replace('\\', "/");
+                        if Self::is_gitlink_subtree(&gitlinks, &relative) {
                             return false;
                         }
                         if ignores.is_ignored(entry.path(), entry.file_type().is_dir()) {
@@ -564,6 +576,10 @@ impl Repo {
             let path = self.relative_string(&abs)?;
             if path.is_empty() {
                 // The worktree root itself is not a tracked path.
+                continue;
+            }
+            if Self::is_gitlink_subtree(&gitlinks, &path) {
+                summary.skipped += 1;
                 continue;
             }
             let mut meta = metadata::capture(&abs)?;
@@ -725,6 +741,25 @@ impl Repo {
         self.db.list_entries()
     }
 
+    /// Paths tracked as Git submodule gitlinks. They have no normal worktree
+    /// content, so `add` and `status` treat the whole subtree as opaque.
+    fn gitlink_paths(&self) -> Result<HashSet<String>> {
+        Ok(self
+            .db
+            .list_entries()?
+            .into_iter()
+            .filter(|entry| entry.kind == "gitlink")
+            .map(|entry| entry.path)
+            .collect())
+    }
+
+    fn is_gitlink_subtree(gitlinks: &HashSet<String>, path: &str) -> bool {
+        gitlinks.contains(path)
+            || gitlinks
+                .iter()
+                .any(|gitlink| path.starts_with(&format!("{gitlink}/")))
+    }
+
     /// `volt add --all`: stage file contents and remove paths deleted from the worktree.
     pub fn add_all(&mut self) -> Result<AddSummary> {
         let ignores = VoltIgnore::load(&self.root)?;
@@ -742,7 +777,7 @@ impl Repo {
             .db
             .list_entries()?
             .into_iter()
-            .filter(|entry| !current.contains(&entry.path))
+            .filter(|entry| entry.kind != "gitlink" && !current.contains(&entry.path))
             .map(|entry| entry.path)
             .collect();
         self.db.transaction(|conn| {
@@ -776,6 +811,14 @@ impl Repo {
         ignores: &VoltIgnore,
         tracked: &HashSet<&str>,
     ) -> Result<Vec<EntryRow>> {
+        let gitlinks: HashMap<String, EntryRow> = self
+            .db
+            .list_entries()?
+            .into_iter()
+            .filter(|entry| entry.kind == "gitlink")
+            .map(|entry| (entry.path.clone(), entry))
+            .collect();
+        let gitlink_set: HashSet<String> = gitlinks.keys().cloned().collect();
         let mut rows = Vec::new();
         for item in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {
             if entry.path().starts_with(&self.volt_dir) {
@@ -785,6 +828,10 @@ impl Repo {
                 return true;
             };
             let path = relative.to_string_lossy().replace('\\', "/");
+            if Self::is_gitlink_subtree(&gitlink_set, &path) {
+                // Submodule content belongs to another repository.
+                return false;
+            }
             if path.is_empty() || tracked.contains(path.as_str()) {
                 return true;
             }
@@ -815,7 +862,14 @@ impl Repo {
                 size: meta.size,
                 symlink_target: meta.symlink_target,
                 xattrs: meta.xattrs,
+                gitlink_sha: None,
             });
+        }
+        // A gitlink has no local content to scan; report the tracked commit.
+        for (path, row) in gitlinks {
+            if tracked.contains(path.as_str()) {
+                rows.push(row);
+            }
         }
         Ok(rows)
     }
@@ -1776,6 +1830,14 @@ impl Repo {
                     })?;
                     worktree::create_symlink(&self.root, &path, target)?;
                 }
+                "gitlink" => {
+                    // Git materializes a submodule as an empty directory; the
+                    // submodule checkout itself is managed outside Volt.
+                    worktree::remove(&self.root, &path)?;
+                    fs::create_dir_all(&path)?;
+                    summary.restored += 1;
+                    continue;
+                }
                 other => return Err(Error::Config(format!("unknown entry kind {other}"))),
             }
             if worktree::apply_metadata(&path, entry)? > 0 {
@@ -2095,11 +2157,12 @@ impl Repo {
             Self::git_read_tree_recursive(&git, &data.tree, "", &mut imported)?;
             summary.files += imported
                 .iter()
-                .filter(|entry| !entry.is_dir() && !entry.is_symlink())
+                .filter(|entry| !entry.is_dir() && !entry.is_symlink() && !entry.is_gitlink())
                 .count();
             summary.symlinks += imported.iter().filter(|entry| entry.is_symlink()).count();
             summary.dirs += imported.iter().filter(|entry| entry.is_dir()).count();
             Self::git_materialize(&repo, &git, &imported)?;
+            Self::git_sync_gitlinks(&mut repo, &imported)?;
             if full_metadata {
                 if let Some(metadata) = notes.as_ref().and_then(|map| map.get(sha)) {
                     Self::git_apply_bridge_metadata(&repo, metadata)?;
@@ -2510,7 +2573,7 @@ impl Repo {
                     }
                     node.dirs.entry((*name).to_string()).or_default();
                 }
-                "file" | "symlink" => {
+                "file" | "symlink" | "gitlink" => {
                     if node.dirs.contains_key(*name) {
                         return Err(Error::InvalidPath(entry.path.clone()));
                     }
@@ -2581,6 +2644,12 @@ impl Repo {
                     *bytes += target.len() as u64;
                     (0o120000, sha)
                 }
+                "gitlink" => {
+                    let sha = entry.gitlink_sha.ok_or_else(|| {
+                        Error::Integrity(format!("gitlink {} has no commit SHA", entry.path))
+                    })?;
+                    (0o160000, sha)
+                }
                 other => {
                     return Err(Error::UnsupportedKind(PathBuf::from(format!(
                         "{} ({other})",
@@ -2626,7 +2695,7 @@ impl Repo {
                     });
                     Self::git_read_tree_recursive(git, &entry.sha, &path, output)?;
                 }
-                0o100644 | 0o100755 | 0o120000 => output.push(GitImportedEntry {
+                0o100644 | 0o100755 | 0o120000 | 0o160000 => output.push(GitImportedEntry {
                     path,
                     mode: entry.mode,
                     sha: entry.sha,
@@ -2660,6 +2729,10 @@ impl Repo {
                 worktree::remove(&repo.root, &abs)?;
                 let target = git.read_blob_text(&entry.sha, 64 * 1024)?;
                 worktree::create_symlink(&repo.root, &abs, &target)?;
+            } else if entry.is_gitlink() {
+                make_writable(&abs)?;
+                worktree::remove(&repo.root, &abs)?;
+                fs::create_dir_all(&abs)?;
             } else {
                 make_writable(&abs)?;
                 worktree::remove(&repo.root, &abs)?;
@@ -2686,6 +2759,45 @@ impl Repo {
             }
         }
         Ok(())
+    }
+
+    /// Replace the index's gitlink rows with exactly the gitlinks of an
+    /// imported Git tree. Removing stale rows matters when a path changes from
+    /// a submodule to a regular file (or the reverse).
+    fn git_sync_gitlinks(repo: &mut Repo, entries: &[GitImportedEntry]) -> Result<()> {
+        let wanted: HashMap<&str, [u8; 20]> = entries
+            .iter()
+            .filter(|entry| entry.is_gitlink())
+            .map(|entry| (entry.path.as_str(), entry.sha))
+            .collect();
+        let existing = repo.gitlink_paths()?;
+        if wanted.is_empty() && existing.is_empty() {
+            return Ok(());
+        }
+        repo.db.transaction(|conn| {
+            for path in &existing {
+                if !wanted.contains_key(path.as_str()) {
+                    db::delete_entry(conn, path)?;
+                }
+            }
+            for (path, sha) in &wanted {
+                let row = EntryRow {
+                    path: (*path).to_string(),
+                    file_id: None,
+                    kind: "gitlink".to_string(),
+                    mode: 0o160000,
+                    uid: None,
+                    gid: None,
+                    mtime_ns: 0,
+                    size: 0,
+                    symlink_target: None,
+                    xattrs: None,
+                    gitlink_sha: Some(*sha),
+                };
+                db::upsert_entry_row(conn, &row)?;
+            }
+            Ok(())
+        })
     }
 
     fn git_apply_bridge_metadata(repo: &Repo, metadata: &BridgeMetadata) -> Result<()> {
@@ -2717,6 +2829,10 @@ impl Repo {
                 let imported = by_path
                     .get(row.path.as_str())
                     .ok_or_else(|| Error::Git(format!("unexpected staged path {}", row.path)))?;
+                if imported.is_gitlink() {
+                    neutral.push(row);
+                    continue;
+                }
                 let (kind, mode, size, symlink_target) = if imported.is_dir() {
                     (Kind::Dir, 0o040755, 0, None)
                 } else if imported.is_symlink() {
@@ -2761,6 +2877,7 @@ impl Repo {
                     size: meta.size,
                     symlink_target,
                     xattrs: None,
+                    gitlink_sha: None,
                 });
             }
             Ok(())

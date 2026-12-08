@@ -228,6 +228,10 @@ impl TreeEntry {
     pub fn is_tree(&self) -> bool {
         self.mode == 0o40000
     }
+
+    pub fn is_gitlink(&self) -> bool {
+        self.mode == 0o160000
+    }
 }
 
 #[derive(Debug)]
@@ -359,7 +363,7 @@ impl GitRepo {
                 return Err(bad(format!("invalid tree entry name {}", entry.name)));
             }
             let mode = match entry.mode {
-                0o40000 | 0o100644 | 0o100755 | 0o120000 => entry.mode,
+                0o40000 | 0o100644 | 0o100755 | 0o120000 | 0o160000 => entry.mode,
                 other => return Err(bad(format!("unsupported Git tree mode {other:o}"))),
             };
             bytes.extend_from_slice(format!("{mode:o} ").as_bytes());
@@ -766,10 +770,10 @@ impl GitRepo {
                 let mode = u32::from_str_radix(mode_text, 8)
                     .map_err(|_| bad(format!("invalid Git tree mode {mode_text}")))?;
                 match mode {
-                    0o40000 | 0o100644 | 0o100755 | 0o120000 => {}
+                    0o40000 | 0o100644 | 0o100755 | 0o120000 | 0o160000 => {}
                     other => {
                         return Err(bad(format!(
-                            "unsupported Git tree mode {other:o} (submodules are not bridged)"
+                            "unsupported Git tree mode {other:o} (only files, directories, symlinks and submodule gitlinks are bridged)"
                         )))
                     }
                 }

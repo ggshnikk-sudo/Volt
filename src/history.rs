@@ -79,6 +79,10 @@ pub fn tree_hash(entries: &[EntryRow]) -> Result<Hash> {
         hasher.update(&entry.size.to_le_bytes());
         update_option_text(&mut hasher, entry.symlink_target.as_deref());
         update_option_bytes(&mut hasher, entry.xattrs.as_deref());
+        update_option_bytes(
+            &mut hasher,
+            entry.gitlink_sha.as_ref().map(|sha| sha.as_slice()),
+        );
     }
     Ok(hasher.finalize().into())
 }
@@ -213,7 +217,8 @@ pub fn compare(old: &[EntryRow], new: &[EntryRow]) -> Result<Vec<Change>> {
             (Some(before), Some(after)) => {
                 let kind = if before.kind != after.kind {
                     ChangeKind::Type
-                } else if before.file_id != after.file_id {
+                } else if before.file_id != after.file_id || before.gitlink_sha != after.gitlink_sha
+                {
                     ChangeKind::Content
                 } else {
                     ChangeKind::Metadata
@@ -365,6 +370,16 @@ fn merge_present(
             &mut merged.symlink_target,
             &mut fields,
         ),
+        "gitlink" => {
+            if ours.gitlink_sha == base.gitlink_sha {
+                merged.gitlink_sha = theirs.gitlink_sha;
+            } else if theirs.gitlink_sha != base.gitlink_sha
+                && ours.gitlink_sha != theirs.gitlink_sha
+            {
+                push_conflict(ConflictField::Content, &mut fields);
+                content_conflict = true;
+            }
+        }
         _ => {}
     }
 
@@ -495,6 +510,7 @@ mod tests {
             size: 5,
             symlink_target: None,
             xattrs: None,
+            gitlink_sha: None,
         }
     }
 

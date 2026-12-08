@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS entries (
     size           INTEGER NOT NULL,
     symlink_target TEXT,
     xattrs         BLOB,
+    -- Git submodule (gitlink) commit SHA; set only for `kind = 'gitlink'`.
+    gitlink_sha    BLOB,
     updated_at     INTEGER NOT NULL
 );
 
@@ -104,6 +106,7 @@ CREATE TABLE IF NOT EXISTS tree_entries (
     size           INTEGER NOT NULL,
     symlink_target TEXT,
     xattrs         BLOB,
+    gitlink_sha    BLOB,
     PRIMARY KEY (tree_id, path)
 );
 
@@ -169,5 +172,6 @@ CREATE TABLE IF NOT EXISTS merge_entries (
     size           INTEGER NOT NULL,
     symlink_target TEXT,
     xattrs         BLOB,
+    gitlink_sha    BLOB,
     PRIMARY KEY (path, side)
 );
