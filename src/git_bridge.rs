@@ -99,6 +99,7 @@ impl BridgeEntry {
             size: self.size,
             symlink_target: self.symlink_target.clone(),
             xattrs: self.xattrs.clone(),
+            gitlink_sha: None,
         }
     }
 }
@@ -112,6 +113,11 @@ impl BridgeMetadata {
     pub fn from_rows(rows: &[EntryRow]) -> Result<Self> {
         let mut entries = Vec::with_capacity(rows.len());
         for row in rows {
+            // Gitlinks carry their own commit SHA in the Git tree, so they do
+            // not need the metadata sidecar (and the wire format stays v1).
+            if row.kind == "gitlink" {
+                continue;
+            }
             entries.push(BridgeEntry {
                 path: row.path.clone(),
                 kind: BridgeKind::from_row_kind(&row.kind)?,
@@ -472,6 +478,7 @@ mod tests {
             size: 3,
             symlink_target: None,
             xattrs: Some(vec![1, 2, 3]),
+            gitlink_sha: None,
         }];
         let metadata = BridgeMetadata::from_rows(&rows).unwrap();
         let decoded = BridgeMetadata::decode(&metadata.encode().unwrap()).unwrap();
@@ -496,6 +503,7 @@ mod tests {
             size: 0,
             symlink_target: None,
             xattrs: None,
+            gitlink_sha: None,
         }];
         let mut writer = NotesWriter::new(&git);
         writer.record(&commit, &rows).unwrap();
