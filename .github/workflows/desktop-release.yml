@@ -107,16 +107,16 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
-          cd artifacts
-          for file in *; do
+          mkdir -p dist
+          while IFS= read -r -d '' file; do
             case "$file" in
-              *-setup.exe) mv "$file" "volt-desktop_${version}_x64-setup.exe" ;;
-              *.msi) mv "$file" "volt-desktop_${version}_x64.msi" ;;
-              *.AppImage) mv "$file" "volt-desktop_${version}_x86_64.AppImage" ;;
-              *.deb) mv "$file" "volt-desktop_${version}_amd64.deb" ;;
+              *-setup.exe) cp "$file" "dist/volt-desktop_${version}_x64-setup.exe" ;;
+              *.msi) cp "$file" "dist/volt-desktop_${version}_x64.msi" ;;
+              *.AppImage) cp "$file" "dist/volt-desktop_${version}_x86_64.AppImage" ;;
+              *.deb) cp "$file" "dist/volt-desktop_${version}_amd64.deb" ;;
             esac
-          done
-          ls -l
+          done < <(find artifacts -type f -print0)
+          ls -l dist
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
@@ -138,5 +138,5 @@ jobs:
             - `volt-desktop_${{ steps.version.outputs.version }}_x64.msi` — Windows MSI package
             - `volt-desktop_${{ steps.version.outputs.version }}_amd64.deb` — Debian package
             - `volt-desktop_${{ steps.version.outputs.version }}_x86_64.AppImage` — portable Linux AppImage
-          files: artifacts/*
+          files: dist/*
           fail_on_unmatched_files: true
