@@ -555,16 +555,14 @@ Volt проигрывает собственные короткие WAV-звук
   - `volt_*.deb` — Debian/Ubuntu-пакет через `cargo-deb`;
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
-Артефакты прикрепляются к GitHub Release с авто-notes. Выпуск
-[v1.0.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v1.0.0) собирается тем же
-workflow: `volt-setup.exe`, `volt_1.0.0-1_amd64.deb` и `Volt-x86_64.AppImage`.
-Предыдущий проверенный выпуск
-[v0.3.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.3.0) содержит
-`volt-setup.exe` (5.8 МиБ, SHA256 `8dc186c4e35d19ba66c53fcbb1241513138223fc24e69ef76a9dbc8462ebc4c6`),
-`volt_0.3.0-1_amd64.deb` (5.6 МиБ, SHA256 `542d0b2dfb9647dfec99792f358640bff6ff0cc0a44c6801180e38b32e5165bc`)
-и `Volt-x86_64.AppImage` (7.7 МиБ, SHA256 `b10baa1f1585ba3ec05c566a07b19382a3a1eaaa6464147fc2db9c86d10bb758`).
-Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
-в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+Артефакты прикрепляются к GitHub Release с авто-notes. Проверенный выпуск
+[v1.0.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v1.0.0) содержит
+`volt-setup.exe` (5.9 МиБ, SHA256 `1d21d88f1d89c96f82e56bc6e544caf774fa3a1ffe0917f900bff439f6541d71`),
+`volt_1.0.0-1_amd64.deb` (5.7 МиБ, SHA256 `86fb25b73bd31963824216a85773d23f6bf624f00f36f95c0ce412e882b715cc`)
+и `Volt-x86_64.AppImage` (7.7 МиБ, SHA256 `f857bb4c526442860d8f4c1d21d4f8fee97a66c7c2f566a3da16560c0dfdb7e6`).
+Все три задания сборки и публикация релиза зелёные; предыдущий выпуск
+[v0.3.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.3.0) и более ранние
+остаются доступными в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
 
 ### v1.0.0
 
