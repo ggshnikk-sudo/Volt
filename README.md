@@ -555,13 +555,24 @@ Volt проигрывает собственные короткие WAV-звук
   - `volt_*.deb` — Debian/Ubuntu-пакет через `cargo-deb`;
   - `Volt-x86_64.AppImage` — portable Linux-сборка через linuxdeploy/appimagetool.
 
-Артефакты прикрепляются к GitHub Release с авто-notes. Актуальный проверенный выпуск
+Артефакты прикрепляются к GitHub Release с авто-notes. Выпуск
+[v1.0.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v1.0.0) собирается тем же
+workflow: `volt-setup.exe`, `volt_1.0.0-1_amd64.deb` и `Volt-x86_64.AppImage`.
+Предыдущий проверенный выпуск
 [v0.3.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/v0.3.0) содержит
 `volt-setup.exe` (5.8 МиБ, SHA256 `8dc186c4e35d19ba66c53fcbb1241513138223fc24e69ef76a9dbc8462ebc4c6`),
 `volt_0.3.0-1_amd64.deb` (5.6 МиБ, SHA256 `542d0b2dfb9647dfec99792f358640bff6ff0cc0a44c6801180e38b32e5165bc`)
 и `Volt-x86_64.AppImage` (7.7 МиБ, SHA256 `b10baa1f1585ba3ec05c566a07b19382a3a1eaaa6464147fc2db9c86d10bb758`).
 Все три задания сборки и публикация релиза зелёные; предыдущие выпуски остаются доступными
 в [Releases](https://github.com/ggshnikk-sudo/Volt/releases).
+
+### v1.0.0
+
+- Git-мост стал полностью lossless для путей: имена в tree хранятся как raw bytes и переживают import/export, включая не-UTF-8; на Windows материализация lossy-UTF-8, но база и Git-экспорт точны.
+- Submodules переносятся как gitlinks (`kind = "gitlink"`, mode `160000`): импорт создаёт пустой каталог и сохраняет SHA вложенного коммита, содержимое не выкачивается, URL из `.gitmodules` не интерпретируется.
+- Annotated- и lightweight-теги переносятся через `refs/tags/*`, а метаданные — через `refs/notes/volt`; появилась команда `volt tag`.
+- Автоматическая миграция старых баз: TEXT-пути пересобираются в BLOB без потери данных, `FORMAT_VERSION` остаётся `1`.
+- Полный Git-транспорт без внешнего `git`: clone/push/import по протоколу, packed objects и delta-цепочки читает встроенный Rust-reader.
 
 ### v0.3.0
 
