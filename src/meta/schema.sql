@@ -1,4 +1,5 @@
--- Volt metadata schema. All paths are relative to the worktree root and use '/'.
+-- Volt metadata schema. Paths are raw bytes relative to the worktree root and
+-- use '/' as the separator. BLOB storage keeps non-UTF-8 Git tree names intact.
 CREATE TABLE IF NOT EXISTS state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS deltas (
 );
 
 CREATE TABLE IF NOT EXISTS entries (
-    path           TEXT PRIMARY KEY,
+    path           BLOB PRIMARY KEY,
     file_id        BLOB REFERENCES files(id),
     kind           TEXT NOT NULL,
     mode           INTEGER NOT NULL,
@@ -96,7 +97,7 @@ CREATE TABLE IF NOT EXISTS trees (
 
 CREATE TABLE IF NOT EXISTS tree_entries (
     tree_id        BLOB    NOT NULL REFERENCES trees(id),
-    path           TEXT    NOT NULL,
+    path           BLOB    NOT NULL,
     file_id        BLOB    REFERENCES files(id),
     kind           TEXT    NOT NULL,
     mode           INTEGER NOT NULL,
@@ -155,13 +156,13 @@ CREATE TABLE IF NOT EXISTS merge_state (
 );
 
 CREATE TABLE IF NOT EXISTS merge_conflicts (
-    path   TEXT PRIMARY KEY,
+    path   BLOB PRIMARY KEY,
     reason TEXT NOT NULL
 );
 
 -- base=0, ours=1, theirs=2. A missing row means the path was absent on that side.
 CREATE TABLE IF NOT EXISTS merge_entries (
-    path           TEXT NOT NULL,
+    path           BLOB NOT NULL,
     side           INTEGER NOT NULL CHECK (side IN (0, 1, 2)),
     file_id        BLOB,
     kind           TEXT NOT NULL,

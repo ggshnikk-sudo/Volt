@@ -8,6 +8,7 @@ use blake3::Hasher;
 use crate::error::Result;
 use crate::hash::Hash;
 use crate::meta::db::EntryRow;
+use crate::path::RawPath;
 
 const TREE_DOMAIN: &[u8] = b"volt-tree-v1\0";
 const COMMIT_DOMAIN: &[u8] = b"volt-commit-v1\0";
@@ -22,6 +23,11 @@ fn optional_hash(bytes: Option<&[u8]>) -> Option<Hash> {
 fn update_text(hasher: &mut Hasher, text: &str) {
     hasher.update(&(text.len() as u64).to_le_bytes());
     hasher.update(text.as_bytes());
+}
+
+fn update_bytes(hasher: &mut Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
 fn update_option_text(hasher: &mut Hasher, value: Option<&str>) {
@@ -69,7 +75,7 @@ pub fn tree_hash(entries: &[EntryRow]) -> Result<Hash> {
     let mut hasher = Hasher::new();
     hasher.update(TREE_DOMAIN);
     for entry in sorted {
-        update_text(&mut hasher, &entry.path);
+        update_bytes(&mut hasher, entry.path.as_bytes());
         update_text(&mut hasher, &entry.kind);
         update_option_bytes(&mut hasher, entry.file_id.as_deref());
         hasher.update(&entry.mode.to_le_bytes());
@@ -179,7 +185,7 @@ pub enum ChangeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    pub path: String,
+    pub path: RawPath,
     pub kind: ChangeKind,
     pub old: Option<EntryRow>,
     pub new: Option<EntryRow>,
@@ -197,16 +203,12 @@ impl Change {
 
 /// Compare two snapshots. Order is deterministic: paths sorted lexicographically.
 pub fn compare(old: &[EntryRow], new: &[EntryRow]) -> Result<Vec<Change>> {
-    let old_map: HashMap<&str, &EntryRow> = old
-        .iter()
-        .map(|entry| (entry.path.as_str(), entry))
-        .collect();
-    let new_map: HashMap<&str, &EntryRow> = new
-        .iter()
-        .map(|entry| (entry.path.as_str(), entry))
-        .collect();
+    let old_map: HashMap<&RawPath, &EntryRow> =
+        old.iter().map(|entry| (&entry.path, entry)).collect();
+    let new_map: HashMap<&RawPath, &EntryRow> =
+        new.iter().map(|entry| (&entry.path, entry)).collect();
 
-    let mut paths: BTreeSet<&str> = BTreeSet::new();
+    let mut paths: BTreeSet<&RawPath> = BTreeSet::new();
     paths.extend(old_map.keys());
     paths.extend(new_map.keys());
 
@@ -224,20 +226,20 @@ pub fn compare(old: &[EntryRow], new: &[EntryRow]) -> Result<Vec<Change>> {
                     ChangeKind::Metadata
                 };
                 changes.push(Change {
-                    path: (*path).to_string(),
+                    path: (*path).clone(),
                     kind,
                     old: Some((*before).clone()),
                     new: Some((*after).clone()),
                 });
             }
             (None, Some(after)) => changes.push(Change {
-                path: (*path).to_string(),
+                path: (*path).clone(),
                 kind: ChangeKind::Added,
                 old: None,
                 new: Some((*after).clone()),
             }),
             (Some(before), None) => changes.push(Change {
-                path: (*path).to_string(),
+                path: (*path).clone(),
                 kind: ChangeKind::Deleted,
                 old: Some((*before).clone()),
                 new: None,
@@ -283,7 +285,7 @@ impl ConflictField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeConflict {
-    pub path: String,
+    pub path: RawPath,
     pub fields: Vec<ConflictField>,
 }
 
@@ -441,11 +443,11 @@ pub fn merge_trees(
     ours: &[EntryRow],
     theirs: &[EntryRow],
 ) -> Result<MergeResult> {
-    let base_map: HashMap<&str, &EntryRow> = base.iter().map(|e| (e.path.as_str(), e)).collect();
-    let our_map: HashMap<&str, &EntryRow> = ours.iter().map(|e| (e.path.as_str(), e)).collect();
-    let their_map: HashMap<&str, &EntryRow> = theirs.iter().map(|e| (e.path.as_str(), e)).collect();
+    let base_map: HashMap<&RawPath, &EntryRow> = base.iter().map(|e| (&e.path, e)).collect();
+    let our_map: HashMap<&RawPath, &EntryRow> = ours.iter().map(|e| (&e.path, e)).collect();
+    let their_map: HashMap<&RawPath, &EntryRow> = theirs.iter().map(|e| (&e.path, e)).collect();
 
-    let mut paths: BTreeSet<&str> = BTreeSet::new();
+    let mut paths: BTreeSet<&RawPath> = BTreeSet::new();
     paths.extend(base_map.keys());
     paths.extend(our_map.keys());
     paths.extend(their_map.keys());
@@ -465,7 +467,7 @@ pub fn merge_trees(
                 match merged {
                     Some(entry) => result.entries.push(entry),
                     None => result.conflicts.push(MergeConflict {
-                        path: path.to_string(),
+                        path: (*path).clone(),
                         fields,
                     }),
                 }
@@ -473,17 +475,17 @@ pub fn merge_trees(
             (None, Some(ours), None) => result.entries.push(ours.clone()),
             (None, None, Some(theirs)) => result.entries.push(theirs.clone()),
             (None, Some(_), Some(_)) => result.conflicts.push(MergeConflict {
-                path: path.to_string(),
+                path: (*path).clone(),
                 fields: vec![ConflictField::AddAdd],
             }),
             (Some(base), Some(ours), None) if ours == base => result.entries.push(ours.clone()),
             (Some(_), Some(_), None) => result.conflicts.push(MergeConflict {
-                path: path.to_string(),
+                path: (*path).clone(),
                 fields: vec![ConflictField::DeleteModify],
             }),
             (Some(base), None, Some(theirs)) if theirs == base => {}
             (Some(_), None, Some(_)) => result.conflicts.push(MergeConflict {
-                path: path.to_string(),
+                path: (*path).clone(),
                 fields: vec![ConflictField::DeleteModify],
             }),
             (Some(_), None, None) => {}
@@ -500,7 +502,7 @@ mod tests {
 
     fn entry(path: &str, file_id: Option<Hash>, mode: u32) -> EntryRow {
         EntryRow {
-            path: path.to_string(),
+            path: RawPath::from_text(path).unwrap(),
             file_id: file_id.map(|hash| hash.to_vec()),
             kind: "file".to_string(),
             mode,

@@ -3,6 +3,7 @@ use std::fs;
 use volt::hash;
 use volt::history::ChangeKind;
 use volt::i18n::Locale;
+use volt::path::RawPath;
 use volt::repo::Repo;
 
 #[test]
@@ -2238,7 +2239,7 @@ fn voltignore_uses_gitignore_syntax_during_add() {
         .list_entries()
         .unwrap()
         .into_iter()
-        .map(|entry| entry.path)
+        .map(|entry| entry.path.display())
         .collect();
     assert!(paths.contains(&".voltignore".to_string()));
     assert!(paths.contains(&"important.log".to_string()));
@@ -2310,7 +2311,7 @@ fn nested_voltignore_can_whitelist_files_but_not_excluded_dirs() {
         .list_entries()
         .unwrap()
         .into_iter()
-        .map(|entry| entry.path)
+        .map(|entry| entry.path.display())
         .collect();
     assert!(paths.contains(&"data/keep.tmp".to_string()));
     assert!(!paths.contains(&"logs/keep.log".to_string()));
@@ -2359,6 +2360,56 @@ fn git_import_reads_packed_objects() {
         fs::read(destination.join("data.bin")).unwrap(),
         b"packed objects"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn git_import_preserves_non_utf8_tree_names() {
+    use volt::git::{GitRepo, Ident, TreeEntry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("names.git");
+    let git = GitRepo::init(&source, "main").unwrap();
+    let ident = Ident {
+        name: "Volt".to_string(),
+        email: "volt@example.test".to_string(),
+        timestamp: 1_700_000_000,
+    };
+    let blob = git.write_bytes("blob", b"bytes\n").unwrap();
+    let tree = git
+        .write_tree(&[TreeEntry {
+            mode: 0o100644,
+            name: RawPath::from_bytes(b"caf\xe9.txt".to_vec()).unwrap(),
+            sha: blob,
+        }])
+        .unwrap();
+    let commit = git
+        .write_commit(&tree, &[], &ident, &ident, "non-utf8 name")
+        .unwrap();
+    git.set_ref("refs/heads/main", &commit).unwrap();
+
+    let destination = dir.path().join("imported");
+    Repo::git_import(&source, &destination, "HEAD", Some("main"), None).unwrap();
+    let mut imported = Repo::discover(&destination).unwrap();
+    let entries = imported.list_entries().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.path.as_bytes() == b"caf\xe9.txt"),
+        "import lost the raw name: {entries:?}"
+    );
+
+    let reexport = dir.path().join("reexport.git");
+    imported
+        .git_export(&reexport, "HEAD", Some("main"), None)
+        .unwrap();
+    let roundtrip = GitRepo::open(&reexport).unwrap();
+    let head = roundtrip
+        .read_commit(&roundtrip.resolve_ref("HEAD").unwrap())
+        .unwrap();
+    let names = roundtrip.read_tree(&head.tree).unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name.as_bytes(), b"caf\xe9.txt");
 }
 
 #[test]
@@ -2584,7 +2635,7 @@ fn git_submodule_gitlinks_roundtrip() {
     let inner_tree = git
         .write_tree(&[TreeEntry {
             mode: 0o100644,
-            name: "inner.txt".to_string(),
+            name: RawPath::from_text("inner.txt").unwrap(),
             sha: inner_blob,
         }])
         .unwrap();
@@ -2595,17 +2646,17 @@ fn git_submodule_gitlinks_roundtrip() {
         .write_tree(&[
             TreeEntry {
                 mode: 0o100644,
-                name: ".gitmodules".to_string(),
+                name: RawPath::from_text(".gitmodules").unwrap(),
                 sha: modules,
             },
             TreeEntry {
                 mode: 0o100644,
-                name: "README.md".to_string(),
+                name: RawPath::from_text("README.md").unwrap(),
                 sha: readme,
             },
             TreeEntry {
                 mode: 0o160000,
-                name: "vendor".to_string(),
+                name: RawPath::from_text("vendor").unwrap(),
                 sha: inner_commit,
             },
         ])

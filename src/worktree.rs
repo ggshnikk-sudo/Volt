@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tempfile::NamedTempFile;
@@ -12,35 +12,15 @@ use tempfile::NamedTempFile;
 use crate::error::{Error, Result};
 use crate::meta::db::EntryRow;
 use crate::meta::xattrs;
+use crate::path::RawPath;
 
 /// Normalize a user- or SQL-supplied path to the stored `/` form.
-pub fn normalize(input: &str) -> Result<String> {
-    let mut parts = Vec::new();
-    for component in Path::new(input).components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(piece) => {
-                let text = piece.to_string_lossy();
-                if parts.is_empty() && text == ".volt" {
-                    return Err(Error::InvalidPath(input.to_string()));
-                }
-                parts.push(text.into_owned());
-            }
-            _ => return Err(Error::InvalidPath(input.to_string())),
-        }
-    }
-    if parts.is_empty() {
-        return Err(Error::InvalidPath(input.to_string()));
-    }
-    Ok(parts.join("/"))
+pub fn normalize(input: &str) -> Result<RawPath> {
+    RawPath::from_worktree(Path::new(input))
 }
 
-pub fn absolute(root: &Path, normalized: &str) -> Result<PathBuf> {
-    let mut path = root.to_path_buf();
-    for part in normalized.split('/') {
-        path.push(part);
-    }
-    Ok(path)
+pub fn absolute(root: &Path, normalized: &RawPath) -> Result<PathBuf> {
+    Ok(root.join(normalized.to_os_string()))
 }
 
 fn ensure_parents(root: &Path, abs: &Path) -> Result<()> {
