@@ -1074,7 +1074,7 @@ fn render_files(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                     Span::styled(format!("{:04o} ", e.mode), Style::default().fg(theme.muted)),
                     Span::styled(format!("{:<7} ", e.kind), Style::default().fg(theme.accent)),
                     Span::styled(format!("{id} "), Style::default().fg(theme.muted)),
-                    Span::styled(e.path.clone(), Style::default().fg(theme.text)),
+                    Span::styled(e.path.display(), Style::default().fg(theme.text)),
                 ]))
             })
             .collect()

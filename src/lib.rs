@@ -14,6 +14,7 @@ pub mod history;
 pub mod i18n;
 pub mod meta;
 pub mod output;
+pub mod path;
 pub mod repo;
 pub mod store;
 pub mod tui;

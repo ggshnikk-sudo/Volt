@@ -22,6 +22,7 @@ use crate::history::{self, Change};
 use crate::i18n::Locale;
 use crate::meta::db::{self, CommitRow, Db, EntryRow, GitTagRow, MergeState, PackLocation};
 use crate::meta::metadata::{self, FileMeta, Kind};
+use crate::path::RawPath;
 use crate::store::bundle::{self, BundleEntryKind, BundleReport, BundleWriter};
 use crate::store::chunks::{ChunkStatus, ChunkStore};
 use crate::store::encrypted;
@@ -147,7 +148,7 @@ pub struct CommitSummary {
 pub struct StatusReport {
     pub staged: Vec<Change>,
     pub unstaged: Vec<Change>,
-    pub untracked: Vec<String>,
+    pub untracked: Vec<RawPath>,
     /// Paths still unresolved in an in-progress merge.
     pub conflicts: Vec<Conflict>,
 }
@@ -172,7 +173,7 @@ pub enum MergeOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
-    pub path: String,
+    pub path: RawPath,
     pub reason: String,
 }
 
@@ -276,13 +277,13 @@ pub struct GitImportSummary {
 
 #[derive(Debug, Default)]
 struct GitNode {
-    dirs: BTreeMap<String, GitNode>,
-    leaves: BTreeMap<String, EntryRow>,
+    dirs: BTreeMap<RawPath, GitNode>,
+    leaves: BTreeMap<RawPath, EntryRow>,
 }
 
 #[derive(Debug, Clone)]
 struct GitImportedEntry {
-    path: String,
+    path: RawPath,
     mode: u32,
     sha: Sha,
 }
@@ -325,7 +326,7 @@ struct DeltaSummary {
 struct FilePlan {
     index: usize,
     abs: PathBuf,
-    path: String,
+    path: RawPath,
     meta: FileMeta,
     size: u64,
 }
@@ -548,7 +549,9 @@ impl Repo {
                         let Ok(relative) = entry.path().strip_prefix(&self.root) else {
                             return true;
                         };
-                        let relative = relative.to_string_lossy().replace('\\', "/");
+                        let Ok(relative) = RawPath::from_worktree(relative) else {
+                            return true;
+                        };
                         if Self::is_gitlink_subtree(&gitlinks, &relative) {
                             return false;
                         }
@@ -573,11 +576,11 @@ impl Repo {
         let mut simple_entries = Vec::new();
 
         for abs in targets {
-            let path = self.relative_string(&abs)?;
-            if path.is_empty() {
+            if abs == self.root {
                 // The worktree root itself is not a tracked path.
                 continue;
             }
+            let path = self.relative_path(&abs)?;
             if Self::is_gitlink_subtree(&gitlinks, &path) {
                 summary.skipped += 1;
                 continue;
@@ -727,7 +730,7 @@ impl Repo {
             Ok(())
         })?;
 
-        let staged: Vec<String> = plans
+        let staged: Vec<RawPath> = plans
             .iter()
             .map(|plan| plan.path.clone())
             .chain(simple_entries.iter().map(|(path, _)| path.clone()))
@@ -743,7 +746,7 @@ impl Repo {
 
     /// Paths tracked as Git submodule gitlinks. They have no normal worktree
     /// content, so `add` and `status` treat the whole subtree as opaque.
-    fn gitlink_paths(&self) -> Result<HashSet<String>> {
+    fn gitlink_paths(&self) -> Result<HashSet<RawPath>> {
         Ok(self
             .db
             .list_entries()?
@@ -753,11 +756,8 @@ impl Repo {
             .collect())
     }
 
-    fn is_gitlink_subtree(gitlinks: &HashSet<String>, path: &str) -> bool {
-        gitlinks.contains(path)
-            || gitlinks
-                .iter()
-                .any(|gitlink| path.starts_with(&format!("{gitlink}/")))
+    fn is_gitlink_subtree(gitlinks: &HashSet<RawPath>, path: &RawPath) -> bool {
+        gitlinks.contains(path) || gitlinks.iter().any(|gitlink| path.starts_with(gitlink))
     }
 
     /// `volt add --all`: stage file contents and remove paths deleted from the worktree.
@@ -771,9 +771,9 @@ impl Repo {
         Ok(summary)
     }
 
-    fn prune_index(&mut self, ignores: &VoltIgnore) -> Result<Vec<String>> {
+    fn prune_index(&mut self, ignores: &VoltIgnore) -> Result<Vec<RawPath>> {
         let current = self.scan_paths(ignores)?;
-        let stale: Vec<String> = self
+        let stale: Vec<RawPath> = self
             .db
             .list_entries()?
             .into_iter()
@@ -789,7 +789,7 @@ impl Repo {
         Ok(stale)
     }
 
-    fn scan_paths(&self, ignores: &VoltIgnore) -> Result<HashSet<String>> {
+    fn scan_paths(&self, ignores: &VoltIgnore) -> Result<HashSet<RawPath>> {
         let mut paths = HashSet::new();
         for item in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {
             if entry.path().starts_with(&self.volt_dir) {
@@ -798,7 +798,10 @@ impl Repo {
             !ignores.is_ignored(entry.path(), entry.file_type().is_dir())
         }) {
             let entry = item.map_err(|error| Error::Walk(error.to_string()))?;
-            paths.insert(self.relative_string(entry.path())?);
+            if entry.path() == self.root.as_path() {
+                continue;
+            }
+            paths.insert(self.relative_path(entry.path())?);
         }
         Ok(paths)
     }
@@ -809,16 +812,16 @@ impl Repo {
     fn scan_worktree(
         &self,
         ignores: &VoltIgnore,
-        tracked: &HashSet<&str>,
+        tracked: &HashSet<&RawPath>,
     ) -> Result<Vec<EntryRow>> {
-        let gitlinks: HashMap<String, EntryRow> = self
+        let gitlinks: HashMap<RawPath, EntryRow> = self
             .db
             .list_entries()?
             .into_iter()
             .filter(|entry| entry.kind == "gitlink")
             .map(|entry| (entry.path.clone(), entry))
             .collect();
-        let gitlink_set: HashSet<String> = gitlinks.keys().cloned().collect();
+        let gitlink_set: HashSet<RawPath> = gitlinks.keys().cloned().collect();
         let mut rows = Vec::new();
         for item in WalkDir::new(&self.root).into_iter().filter_entry(|entry| {
             if entry.path().starts_with(&self.volt_dir) {
@@ -827,23 +830,25 @@ impl Repo {
             let Ok(relative) = entry.path().strip_prefix(&self.root) else {
                 return true;
             };
-            let path = relative.to_string_lossy().replace('\\', "/");
+            let Ok(path) = RawPath::from_worktree(relative) else {
+                return true;
+            };
             if Self::is_gitlink_subtree(&gitlink_set, &path) {
                 // Submodule content belongs to another repository.
                 return false;
             }
-            if path.is_empty() || tracked.contains(path.as_str()) {
-                return true;
-            }
-            let prefix = format!("{path}/");
-            if tracked.iter().any(|value| value.starts_with(&prefix)) {
+            if tracked.contains(&path) || tracked.iter().any(|value| value.starts_with(&path)) {
                 return true;
             }
             !ignores.is_ignored(entry.path(), entry.file_type().is_dir())
         }) {
             let item = item.map_err(|error| Error::Walk(error.to_string()))?;
             let abs = item.into_path();
-            let path = self.relative_string(&abs)?;
+            // The walk yields the worktree root itself; it has no relative path.
+            if abs == self.root {
+                continue;
+            }
+            let path = self.relative_path(&abs)?;
             let mut meta = metadata::capture(&abs)?;
             self.apply_policy(&mut meta);
 
@@ -867,7 +872,7 @@ impl Repo {
         }
         // A gitlink has no local content to scan; report the tracked commit.
         for (path, row) in gitlinks {
-            if tracked.contains(path.as_str()) {
+            if tracked.contains(&path) {
                 rows.push(row);
             }
         }
@@ -1202,11 +1207,11 @@ impl Repo {
         Err(Error::CommitNotFound(input.to_string()))
     }
 
-    fn resolve_conflicts(&mut self, paths: &[String]) -> Result<usize> {
+    fn resolve_conflicts(&mut self, paths: &[RawPath]) -> Result<usize> {
         if self.db.merge_state()?.is_none() {
             return Ok(0);
         }
-        let unique: HashSet<&str> = paths.iter().map(|path| path.as_str()).collect();
+        let unique: HashSet<&RawPath> = paths.iter().collect();
         let mut resolved = 0;
         self.db.transaction(|conn| {
             for path in unique {
@@ -1262,8 +1267,12 @@ impl Repo {
         Ok(ranked.first().map(|entry| entry.3))
     }
 
-    fn merge_stale(&self, wanted: &HashSet<&str>, extra: &[&[EntryRow]]) -> Result<Vec<String>> {
-        let mut paths: HashSet<String> = self
+    fn merge_stale(
+        &self,
+        wanted: &HashSet<&RawPath>,
+        extra: &[&[EntryRow]],
+    ) -> Result<Vec<RawPath>> {
+        let mut paths: HashSet<RawPath> = self
             .db
             .list_entries()?
             .into_iter()
@@ -1276,7 +1285,7 @@ impl Repo {
         }
         Ok(paths
             .into_iter()
-            .filter(|path| !wanted.contains(path.as_str()))
+            .filter(|path| !wanted.contains(path))
             .collect())
     }
 
@@ -1310,7 +1319,7 @@ impl Repo {
         if self.ancestors(&theirs)?.contains_key(&ours) {
             let commit = self.db.commit(&theirs)?;
             let entries = self.db.tree_entries(&commit.tree_id)?;
-            let wanted: HashSet<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+            let wanted: HashSet<&RawPath> = entries.iter().map(|entry| &entry.path).collect();
             let stale = self.merge_stale(&wanted, &[&entries])?;
             let applied = self.apply_tree(&entries, &stale)?;
             self.db
@@ -1357,11 +1366,8 @@ impl Repo {
         };
 
         if merged.conflicts.is_empty() {
-            let wanted: HashSet<&str> = merged
-                .entries
-                .iter()
-                .map(|entry| entry.path.as_str())
-                .collect();
+            let wanted: HashSet<&RawPath> =
+                merged.entries.iter().map(|entry| &entry.path).collect();
             let stale = self.merge_stale(&wanted, &[&our_entries, &their_entries])?;
             let applied = self.apply_tree(&merged.entries, &stale)?;
             let tree = history::tree_hash(&merged.entries)?;
@@ -1396,29 +1402,29 @@ impl Repo {
             });
         }
 
-        let base_map: HashMap<&str, &EntryRow> = base_entries
+        let base_map: HashMap<&RawPath, &EntryRow> = base_entries
             .iter()
-            .map(|entry| (entry.path.as_str(), entry))
+            .map(|entry| (&entry.path, entry))
             .collect();
-        let our_map: HashMap<&str, &EntryRow> = our_entries
+        let our_map: HashMap<&RawPath, &EntryRow> = our_entries
             .iter()
-            .map(|entry| (entry.path.as_str(), entry))
+            .map(|entry| (&entry.path, entry))
             .collect();
-        let their_map: HashMap<&str, &EntryRow> = their_entries
+        let their_map: HashMap<&RawPath, &EntryRow> = their_entries
             .iter()
-            .map(|entry| (entry.path.as_str(), entry))
+            .map(|entry| (&entry.path, entry))
             .collect();
 
         let mut working = merged.entries.clone();
         for conflict in &merged.conflicts {
-            if let Some(entry) = our_map.get(conflict.path.as_str()) {
+            if let Some(entry) = our_map.get(&conflict.path) {
                 working.push((*entry).clone());
             }
         }
         working.sort_by(|left, right| left.path.cmp(&right.path));
         working.dedup_by(|left, right| left.path == right.path);
 
-        let wanted: HashSet<&str> = working.iter().map(|entry| entry.path.as_str()).collect();
+        let wanted: HashSet<&RawPath> = working.iter().map(|entry| &entry.path).collect();
         let stale = self.merge_stale(&wanted, &[&our_entries, &their_entries])?;
         let applied = self.apply_tree(&working, &stale)?;
 
@@ -1434,7 +1440,7 @@ impl Repo {
             for conflict in &merged.conflicts {
                 db::insert_merge_conflict(conn, &conflict.path, &conflict.reason())?;
                 for (side, map) in [(0u8, &base_map), (1, &our_map), (2, &their_map)] {
-                    if let Some(entry) = map.get(conflict.path.as_str()) {
+                    if let Some(entry) = map.get(&conflict.path) {
                         db::insert_merge_entry(conn, &conflict.path, side, entry)?;
                     }
                 }
@@ -1479,13 +1485,13 @@ impl Repo {
         if self.db.merge_state()?.is_none() {
             return Err(Error::NoMergeInProgress);
         }
-        let conflicted: HashSet<String> =
+        let conflicted: HashSet<RawPath> =
             self.conflicts()?.into_iter().map(|row| row.path).collect();
         let mut targets = Vec::new();
         for path in paths {
             let normalized = worktree::normalize(&path.to_string_lossy())?;
             if !conflicted.contains(&normalized) {
-                return Err(Error::PathNotConflicted(normalized));
+                return Err(Error::PathNotConflicted(normalized.display()));
             }
             if !targets.contains(&normalized) {
                 targets.push(normalized);
@@ -1499,11 +1505,11 @@ impl Repo {
         if self.db.merge_state()?.is_none() {
             return Err(Error::NoMergeInProgress);
         }
-        let targets: Vec<String> = self.conflicts()?.into_iter().map(|row| row.path).collect();
+        let targets: Vec<RawPath> = self.conflicts()?.into_iter().map(|row| row.path).collect();
         self.resolve_paths(side, &targets)
     }
 
-    fn resolve_paths(&mut self, side: ResolveSide, paths: &[String]) -> Result<ResolveSummary> {
+    fn resolve_paths(&mut self, side: ResolveSide, paths: &[RawPath]) -> Result<ResolveSummary> {
         let side_id = match side {
             ResolveSide::Ours => 1u8,
             ResolveSide::Theirs => 2u8,
@@ -1538,18 +1544,14 @@ impl Repo {
 
         let mut written = 0;
         for (path, _) in self.db.merge_conflicts()? {
-            let normalized = worktree::normalize(&path)?;
-            let mut pieces: Vec<&str> = normalized.split('/').collect();
-            let file_name = pieces
-                .pop()
-                .ok_or_else(|| Error::InvalidPath(path.clone()))?;
-            let mut parent = root.clone();
-            for piece in pieces {
-                parent.push(piece);
-                fs::create_dir_all(&parent)?;
-            }
+            let parent = match path.parent() {
+                Some(parent) => worktree::absolute(&root, &parent)?,
+                None => root.clone(),
+            };
+            fs::create_dir_all(&parent)?;
+            let file_name = path.file_name().to_vec();
             for (label, side) in [("base", 0u8), ("ours", 1), ("theirs", 2)] {
-                let Some(entry) = self.db.merge_entry(&normalized, side)? else {
+                let Some(entry) = self.db.merge_entry(&path, side)? else {
                     continue;
                 };
                 let data = match entry.kind.as_str() {
@@ -1561,7 +1563,11 @@ impl Repo {
                         .into_bytes(),
                     _ => continue,
                 };
-                fs::write(parent.join(format!("{file_name}.{label}")), data)?;
+                let mut name = file_name.clone();
+                name.extend_from_slice(format!(".{label}").as_bytes());
+                let name =
+                    RawPath::from_bytes(name).map_err(|_| Error::InvalidPath(path.display()))?;
+                fs::write(parent.join(name.to_os_string()), data)?;
                 written += 1;
             }
         }
@@ -1633,7 +1639,7 @@ impl Repo {
         let state = self.db.merge_state()?.ok_or(Error::NoMergeInProgress)?;
         let head_commit = self.db.commit(&state.ours)?;
         let entries = self.db.tree_entries(&head_commit.tree_id)?;
-        let wanted: HashSet<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        let wanted: HashSet<&RawPath> = entries.iter().map(|entry| &entry.path).collect();
         let stale = self.merge_stale(&wanted, &[&entries])?;
         let applied = self.apply_tree(&entries, &stale)?;
         self.db.transaction(|conn| db::clear_merge(conn))?;
@@ -1674,13 +1680,13 @@ impl Repo {
 
         let tree = self.db.commit(&commit)?.tree_id;
         let entries = self.db.tree_entries(&tree)?;
-        let wanted: HashSet<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
-        let stale: Vec<String> = self
+        let wanted: HashSet<&RawPath> = entries.iter().map(|entry| &entry.path).collect();
+        let stale: Vec<RawPath> = self
             .db
             .list_entries()?
             .into_iter()
             .map(|entry| entry.path)
-            .filter(|path| !wanted.contains(path.as_str()))
+            .filter(|path| !wanted.contains(path))
             .collect();
         let applied = self.apply_tree(&entries, &stale)?;
 
@@ -1711,13 +1717,13 @@ impl Repo {
         let tree = self.db.commit(&commit)?.tree_id;
         let all = self.db.tree_entries(&tree)?;
         let index = self.db.list_entries()?;
-        let tracked: HashSet<&str> = all
+        let tracked: HashSet<&RawPath> = all
             .iter()
             .chain(index.iter())
-            .map(|entry| entry.path.as_str())
+            .map(|entry| &entry.path)
             .collect();
 
-        let mut selected: HashSet<String> = HashSet::new();
+        let mut selected: HashSet<RawPath> = HashSet::new();
         let mut targets: Vec<EntryRow> = Vec::new();
         if paths.is_empty() {
             selected.extend(all.iter().map(|entry| entry.path.clone()));
@@ -1726,14 +1732,13 @@ impl Repo {
         } else {
             for input in paths {
                 let path = worktree::normalize(input)?;
-                let prefix = format!("{path}/");
                 let matching: Vec<EntryRow> = all
                     .iter()
-                    .filter(|entry| entry.path == path || entry.path.starts_with(&prefix))
+                    .filter(|entry| entry.path == path || entry.path.starts_with(&path))
                     .cloned()
                     .collect();
                 if matching.is_empty() {
-                    return Err(Error::PathNotInCommit(path));
+                    return Err(Error::PathNotInCommit(path.display()));
                 }
                 for entry in matching {
                     selected.insert(entry.path.clone());
@@ -1763,9 +1768,9 @@ impl Repo {
             }
         }
 
-        let stale: Vec<String> = selected
+        let stale: Vec<RawPath> = selected
             .iter()
-            .filter(|path| !targets.iter().any(|entry| entry.path == **path))
+            .filter(|path| !targets.iter().any(|entry| &entry.path == *path))
             .cloned()
             .collect();
         let applied = self.apply_tree(&targets, &stale)?;
@@ -1776,20 +1781,19 @@ impl Repo {
         })
     }
 
-    fn apply_tree(&mut self, targets: &[EntryRow], stale: &[String]) -> Result<ApplySummary> {
+    fn apply_tree(&mut self, targets: &[EntryRow], stale: &[RawPath]) -> Result<ApplySummary> {
         let mut summary = ApplySummary::default();
 
         let mut stale_paths = Vec::new();
         for path in stale {
-            let clean = worktree::normalize(path)?;
+            let clean = path.clone();
             stale_paths.push((clean.clone(), worktree::absolute(&self.root, &clean)?));
         }
         stale_paths.sort_by(|left, right| {
             right
                 .0
-                .split('/')
-                .count()
-                .cmp(&left.0.split('/').count())
+                .depth()
+                .cmp(&left.0.depth())
                 .then_with(|| right.0.cmp(&left.0))
         });
         for (_, abs) in &stale_paths {
@@ -1801,15 +1805,14 @@ impl Repo {
         let mut ordered: Vec<&EntryRow> = targets.iter().collect();
         ordered.sort_by(|left, right| {
             left.path
-                .split('/')
-                .count()
-                .cmp(&right.path.split('/').count())
+                .depth()
+                .cmp(&right.path.depth())
                 .then_with(|| left.path.cmp(&right.path))
         });
 
         for entry in &ordered {
             if entry.kind == "dir" {
-                let path = worktree::absolute(&self.root, &worktree::normalize(&entry.path)?)?;
+                let path = worktree::absolute(&self.root, &entry.path)?;
                 fs::create_dir_all(path)?;
             }
         }
@@ -1818,7 +1821,7 @@ impl Repo {
             if entry.kind == "dir" {
                 continue;
             }
-            let path = worktree::absolute(&self.root, &worktree::normalize(&entry.path)?)?;
+            let path = worktree::absolute(&self.root, &entry.path)?;
             match entry.kind.as_str() {
                 "file" => {
                     let data = self.read_file(entry)?;
@@ -1855,13 +1858,12 @@ impl Repo {
         dirs.sort_by(|left, right| {
             right
                 .path
-                .split('/')
-                .count()
-                .cmp(&left.path.split('/').count())
+                .depth()
+                .cmp(&left.path.depth())
                 .then_with(|| right.path.cmp(&left.path))
         });
         for entry in dirs {
-            let path = worktree::absolute(&self.root, &worktree::normalize(&entry.path)?)?;
+            let path = worktree::absolute(&self.root, &entry.path)?;
             if worktree::apply_metadata(&path, entry)? > 0 {
                 summary.metadata_skipped += 1;
             }
@@ -1885,41 +1887,39 @@ impl Repo {
         let head = self.head_entries()?;
         let index = self.db.list_entries()?;
         let conflicts = self.conflicts()?;
-        let conflict_paths: HashSet<&str> = conflicts
-            .iter()
-            .map(|conflict| conflict.path.as_str())
-            .collect();
+        let conflict_paths: HashSet<&RawPath> =
+            conflicts.iter().map(|conflict| &conflict.path).collect();
         let staged = history::compare(&head, &index)?
             .into_iter()
-            .filter(|change| !conflict_paths.contains(change.path.as_str()))
+            .filter(|change| !conflict_paths.contains(&change.path))
             .collect();
 
-        let tracked: HashSet<&str> = head
+        let tracked: HashSet<&RawPath> = head
             .iter()
             .chain(index.iter())
-            .map(|entry| entry.path.as_str())
+            .map(|entry| &entry.path)
             .collect();
         let ignores = VoltIgnore::load(&self.root)?;
         let worktree = self.scan_worktree(&ignores, &tracked)?;
         let before: Vec<EntryRow> = index
             .iter()
-            .filter(|entry| tracked.contains(entry.path.as_str()))
+            .filter(|entry| tracked.contains(&entry.path))
             .cloned()
             .collect();
         let after: Vec<EntryRow> = worktree
             .iter()
-            .filter(|entry| tracked.contains(entry.path.as_str()))
+            .filter(|entry| tracked.contains(&entry.path))
             .cloned()
             .collect();
         let unstaged = history::compare(&before, &after)?
             .into_iter()
-            .filter(|change| !conflict_paths.contains(change.path.as_str()))
+            .filter(|change| !conflict_paths.contains(&change.path))
             .collect();
         let untracked = worktree
             .iter()
             .filter(|entry| {
-                !tracked.contains(entry.path.as_str())
-                    && !conflict_paths.contains(entry.path.as_str())
+                !tracked.contains(&entry.path)
+                    && !conflict_paths.contains(&entry.path)
                     && entry.kind != "dir"
             })
             .map(|entry| entry.path.clone())
@@ -1941,16 +1941,16 @@ impl Repo {
         }
 
         let index = self.db.list_entries()?;
-        let tracked: HashSet<&str> = head
+        let tracked: HashSet<&RawPath> = head
             .iter()
             .chain(index.iter())
-            .map(|entry| entry.path.as_str())
+            .map(|entry| &entry.path)
             .collect();
         let ignores = VoltIgnore::load(&self.root)?;
         let worktree = self.scan_worktree(&ignores, &tracked)?;
         let current: Vec<EntryRow> = worktree
             .into_iter()
-            .filter(|entry| tracked.contains(entry.path.as_str()))
+            .filter(|entry| tracked.contains(&entry.path))
             .collect();
         history::compare(&head, &current)
     }
@@ -2003,7 +2003,7 @@ impl Repo {
                 &git,
                 &root,
                 &commit.tree_id,
-                "",
+                &[],
                 &mut mappings,
                 &mut objects,
                 &mut bytes,
@@ -2154,7 +2154,7 @@ impl Repo {
         for sha in &order {
             let data = git.read_commit(sha)?;
             let mut imported = Vec::new();
-            Self::git_read_tree_recursive(&git, &data.tree, "", &mut imported)?;
+            Self::git_read_tree_recursive(&git, &data.tree, &[], &mut imported)?;
             summary.files += imported
                 .iter()
                 .filter(|entry| !entry.is_dir() && !entry.is_symlink() && !entry.is_gitlink())
@@ -2213,7 +2213,7 @@ impl Repo {
             ];
             for entry in &imported {
                 if entry.is_dir() {
-                    mappings.push(("tree", tree, entry.sha, entry.path.clone()));
+                    mappings.push(("tree", tree, entry.sha, entry.path.display()));
                 }
             }
             for row in &staged {
@@ -2405,8 +2405,8 @@ impl Repo {
             }) {
                 return Err(Error::InvalidPath(relative.display().to_string()));
             }
-            let relative_text = relative.to_string_lossy().replace('\\', "/");
-            let absolute = worktree::absolute(&repo.root, &relative_text)?;
+            let relative = RawPath::from_worktree(&relative)?;
+            let absolute = worktree::absolute(&repo.root, &relative)?;
             let header = entry.header();
             let entry_type = header.entry_type();
             let raw_mode = header.mode().unwrap_or(0o100_644);
@@ -2449,7 +2449,7 @@ impl Repo {
             };
 
             imported.push(GitImportedEntry {
-                path: relative_text,
+                path: relative,
                 mode,
                 sha: [0; 20],
             });
@@ -2553,31 +2553,32 @@ impl Repo {
     fn git_tree(entries: &[EntryRow]) -> Result<GitNode> {
         let mut root = GitNode::default();
         for entry in entries {
-            let parts = entry.path.split('/').collect::<Vec<_>>();
-            if parts.is_empty()
-                || parts.iter().any(|part| {
-                    part.is_empty() || *part == "." || *part == ".." || part.contains('\\')
-                })
-            {
-                return Err(Error::InvalidPath(entry.path.clone()));
+            let parts = entry.path.components().collect::<Vec<_>>();
+            if parts.is_empty() || parts.iter().any(|part| part.contains(&b'\\')) {
+                return Err(Error::InvalidPath(entry.path.display()));
             }
+            let component = |part: &[u8]| {
+                RawPath::from_bytes(part.to_vec())
+                    .map_err(|_| Error::InvalidPath(entry.path.display()))
+            };
             let (name, parents) = parts.split_last().expect("split path is not empty");
+            let name = component(name)?;
             let mut node = &mut root;
             for part in parents {
-                node = node.dirs.entry((*part).to_string()).or_default();
+                node = node.dirs.entry(component(part)?).or_default();
             }
             match entry.kind.as_str() {
                 "dir" => {
-                    if node.leaves.contains_key(*name) {
-                        return Err(Error::InvalidPath(entry.path.clone()));
+                    if node.leaves.contains_key(&name) {
+                        return Err(Error::InvalidPath(entry.path.display()));
                     }
-                    node.dirs.entry((*name).to_string()).or_default();
+                    node.dirs.entry(name).or_default();
                 }
                 "file" | "symlink" | "gitlink" => {
-                    if node.dirs.contains_key(*name) {
-                        return Err(Error::InvalidPath(entry.path.clone()));
+                    if node.dirs.contains_key(&name) {
+                        return Err(Error::InvalidPath(entry.path.display()));
                     }
-                    node.leaves.insert((*name).to_string(), entry.clone());
+                    node.leaves.insert(name, entry.clone());
                 }
                 other => {
                     return Err(Error::UnsupportedKind(PathBuf::from(format!(
@@ -2596,18 +2597,18 @@ impl Repo {
         git: &GitRepo,
         node: &GitNode,
         volt_tree: &Hash,
-        prefix: &str,
+        prefix: &[u8],
         mappings: &mut Vec<(&'static str, Hash, Sha, String)>,
         objects: &mut usize,
         bytes: &mut u64,
     ) -> Result<Sha> {
         let mut entries = Vec::new();
         for (name, child) in &node.dirs {
-            let path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
+            let mut path = prefix.to_vec();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(name.as_bytes());
             let sha =
                 self.git_write_node(git, child, volt_tree, &path, mappings, objects, bytes)?;
             entries.push(TreeEntry {
@@ -2666,25 +2667,33 @@ impl Repo {
         let sha = git.write_tree(&entries)?;
         *objects += 1;
         *bytes += entries.len() as u64 * 64;
-        mappings.push(("tree", *volt_tree, sha, prefix.to_string()));
+        let context = if prefix.is_empty() {
+            String::new()
+        } else {
+            RawPath::from_bytes(prefix.to_vec())
+                .map(|path| path.display())
+                .unwrap_or_else(|_| String::from_utf8_lossy(prefix).into_owned())
+        };
+        mappings.push(("tree", *volt_tree, sha, context));
         Ok(sha)
     }
 
     fn git_read_tree_recursive(
         git: &GitRepo,
         tree: &Sha,
-        prefix: &str,
+        prefix: &[u8],
         output: &mut Vec<GitImportedEntry>,
     ) -> Result<()> {
         for entry in git.read_tree(tree)? {
-            let joined = if prefix.is_empty() {
-                entry.name.clone()
-            } else {
-                format!("{prefix}/{}", entry.name)
-            };
-            let path = worktree::normalize(&joined)?;
-            if path.contains('\\') {
-                return Err(Error::InvalidPath(path));
+            let mut joined = prefix.to_vec();
+            if !joined.is_empty() {
+                joined.push(b'/');
+            }
+            joined.extend_from_slice(entry.name.as_bytes());
+            let path = RawPath::from_bytes(joined)
+                .map_err(|_| Error::InvalidPath(entry.name.display()))?;
+            if path.components().any(|part| part.contains(&b'\\')) {
+                return Err(Error::InvalidPath(path.display()));
             }
             match entry.mode {
                 0o40000 => {
@@ -2693,7 +2702,7 @@ impl Repo {
                         mode: entry.mode,
                         sha: entry.sha,
                     });
-                    Self::git_read_tree_recursive(git, &entry.sha, &path, output)?;
+                    Self::git_read_tree_recursive(git, &entry.sha, path.as_bytes(), output)?;
                 }
                 0o100644 | 0o100755 | 0o120000 | 0o160000 => output.push(GitImportedEntry {
                     path,
@@ -2712,7 +2721,7 @@ impl Repo {
             .into_iter()
             .map(|row| row.path)
             .collect::<Vec<_>>();
-        previous.sort_by_key(|path| Reverse(path.len()));
+        previous.sort_by_key(|path| Reverse(path.depth()));
         for path in previous {
             let abs = worktree::absolute(&repo.root, &path)?;
             make_writable(&abs)?;
@@ -2765,10 +2774,10 @@ impl Repo {
     /// imported Git tree. Removing stale rows matters when a path changes from
     /// a submodule to a regular file (or the reverse).
     fn git_sync_gitlinks(repo: &mut Repo, entries: &[GitImportedEntry]) -> Result<()> {
-        let wanted: HashMap<&str, [u8; 20]> = entries
+        let wanted: HashMap<&RawPath, [u8; 20]> = entries
             .iter()
             .filter(|entry| entry.is_gitlink())
-            .map(|entry| (entry.path.as_str(), entry.sha))
+            .map(|entry| (&entry.path, entry.sha))
             .collect();
         let existing = repo.gitlink_paths()?;
         if wanted.is_empty() && existing.is_empty() {
@@ -2776,13 +2785,13 @@ impl Repo {
         }
         repo.db.transaction(|conn| {
             for path in &existing {
-                if !wanted.contains_key(path.as_str()) {
+                if !wanted.contains_key(path) {
                     db::delete_entry(conn, path)?;
                 }
             }
             for (path, sha) in &wanted {
                 let row = EntryRow {
-                    path: (*path).to_string(),
+                    path: (*path).clone(),
                     file_id: None,
                     kind: "gitlink".to_string(),
                     mode: 0o160000,
@@ -2805,8 +2814,10 @@ impl Repo {
         // Creating a child updates its parent directory, so restore the
         // deepest paths first and leave every directory mtime for last.
         entries.sort_by(|left, right| {
-            path_depth(&right.path)
-                .cmp(&path_depth(&left.path))
+            right
+                .path
+                .depth()
+                .cmp(&left.path.depth())
                 .then_with(|| right.path.cmp(&left.path))
         });
         for entry in entries {
@@ -2820,14 +2831,14 @@ impl Repo {
     fn git_neutralize(repo: &mut Repo, entries: &[GitImportedEntry]) -> Result<Vec<EntryRow>> {
         let by_path = entries
             .iter()
-            .map(|entry| (entry.path.as_str(), entry))
+            .map(|entry| (&entry.path, entry))
             .collect::<HashMap<_, _>>();
         let current = repo.list_entries()?;
         let mut neutral = Vec::with_capacity(current.len());
         repo.db.transaction(|conn| {
             for row in current {
                 let imported = by_path
-                    .get(row.path.as_str())
+                    .get(&row.path)
                     .ok_or_else(|| Error::Git(format!("unexpected staged path {}", row.path)))?;
                 if imported.is_gitlink() {
                     neutral.push(row);
@@ -3120,7 +3131,7 @@ impl Repo {
                 continue;
             };
 
-            let target = self.read_content(&target_id, plan.size, &plan.path)?;
+            let target = self.read_content(&target_id, plan.size, &plan.path.display())?;
             let base_data = self.read_content(&base.id, base.size, "<delta base>")?;
 
             if self.deltas.exists(&base.id, &target_id) {
@@ -3200,7 +3211,7 @@ impl Repo {
         let file_id: Hash = bytes.as_slice().try_into().map_err(|_| {
             Error::Integrity(format!("file entry {} has a malformed id", entry.path))
         })?;
-        self.read_content(&file_id, entry.size, &entry.path)
+        self.read_content(&file_id, entry.size, &entry.path.display())
     }
 
     /// Stream one staged file into any writer without buffering it whole.
@@ -3267,11 +3278,11 @@ impl Repo {
         })
     }
 
-    fn relative_string(&self, abs: &Path) -> Result<String> {
+    fn relative_path(&self, abs: &Path) -> Result<RawPath> {
         let relative = abs
             .strip_prefix(&self.root)
             .map_err(|_| Error::OutsideRepo(abs.to_path_buf()))?;
-        Ok(relative.to_string_lossy().replace('\\', "/"))
+        RawPath::from_worktree(relative)
     }
 }
 
@@ -3437,10 +3448,6 @@ fn git_email(explicit: Option<&str>) -> String {
         .unwrap_or_else(|| "volt@localhost".to_string())
 }
 
-fn path_depth(path: &str) -> usize {
-    path.bytes().filter(|byte| *byte == b'/').count()
-}
-
 /// Windows refuses to delete a read-only file. Git import restores the
 /// read-only bit from bridge notes, so clear it before replacing the path.
 #[cfg(windows)]
@@ -3483,7 +3490,7 @@ fn git_branch_name(git: &GitRepo, reference: &str, explicit: Option<&str>) -> Re
     Ok(name)
 }
 
-fn hash_from_blob_option(bytes: Option<&[u8]>, path: &str) -> Result<Option<Hash>> {
+fn hash_from_blob_option(bytes: Option<&[u8]>, path: &RawPath) -> Result<Option<Hash>> {
     bytes
         .map(|blob| {
             blob.try_into()
@@ -3492,7 +3499,7 @@ fn hash_from_blob_option(bytes: Option<&[u8]>, path: &str) -> Result<Option<Hash
         .transpose()
 }
 
-fn hash_from_blob(bytes: Option<&[u8]>, path: &str) -> Result<Hash> {
+fn hash_from_blob(bytes: Option<&[u8]>, path: &RawPath) -> Result<Hash> {
     hash_from_blob_option(bytes, path)?
         .ok_or_else(|| Error::Integrity(format!("{} has no content id", path)))
 }
@@ -3520,4 +3527,44 @@ fn normalize(path: PathBuf) -> PathBuf {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_export_preserves_non_utf8_tree_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let mut repo = Repo::init(&root).unwrap();
+        let row = EntryRow {
+            path: RawPath::from_bytes(b"caf\xe9.txt".to_vec()).unwrap(),
+            file_id: None,
+            kind: "symlink".to_string(),
+            mode: 0o120777,
+            uid: None,
+            gid: None,
+            mtime_ns: 0,
+            size: 6,
+            symlink_target: Some("target".to_string()),
+            xattrs: None,
+            gitlink_sha: None,
+        };
+        repo.db
+            .transaction(|conn| db::upsert_entry_row(conn, &row))
+            .unwrap();
+        repo.commit("non-utf8 tree name").unwrap();
+
+        let git_dir = dir.path().join("export.git");
+        let summary = repo
+            .git_export(&git_dir, "HEAD", Some("main"), None)
+            .unwrap();
+        let git = GitRepo::open(&git_dir).unwrap();
+        let commit = git.read_commit(&summary.git_sha).unwrap();
+        let entries = git.read_tree(&commit.tree).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name.as_bytes(), b"caf\xe9.txt");
+        assert_eq!(entries[0].mode, 0o120000);
+    }
 }

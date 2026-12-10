@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::meta::metadata::FileMeta;
+use crate::path::RawPath;
 
 pub struct Db {
     conn: Connection,
@@ -14,7 +15,7 @@ pub struct Db {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryRow {
-    pub path: String,
+    pub path: RawPath,
     pub file_id: Option<Vec<u8>>,
     pub kind: String,
     pub mode: u32,
@@ -116,6 +117,130 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Re
     Ok(())
 }
 
+/// Older databases stored paths as TEXT. Rebuild the four path tables with
+/// BLOB keys so non-UTF-8 bytes survive. Existing UTF-8 rows keep their bytes.
+fn migrate_text_paths(conn: &Connection) -> Result<()> {
+    let text_paths = {
+        let mut statement = conn.prepare("PRAGMA table_info(entries)")?;
+        let mut rows = statement.query([])?;
+        let mut text_paths = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "path" {
+                let declaration: String = row.get(2)?;
+                text_paths = !declaration.eq_ignore_ascii_case("BLOB");
+                break;
+            }
+        }
+        text_paths
+    };
+    if !text_paths {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match migrate_path_tables(conn) {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn migrate_path_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS entries_by_file;
+         ALTER TABLE entries RENAME TO entries_text;
+         CREATE TABLE entries (
+             path           BLOB PRIMARY KEY,
+             file_id        BLOB REFERENCES files(id),
+             kind           TEXT NOT NULL,
+             mode           INTEGER NOT NULL,
+             uid            INTEGER,
+             gid            INTEGER,
+             mtime_ns       INTEGER NOT NULL,
+             size           INTEGER NOT NULL,
+             symlink_target TEXT,
+             xattrs         BLOB,
+             gitlink_sha    BLOB,
+             updated_at     INTEGER NOT NULL
+         );
+         INSERT INTO entries(
+             path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha, updated_at
+         )
+         SELECT CAST(path AS BLOB), file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha, updated_at
+         FROM entries_text;
+         DROP TABLE entries_text;
+         CREATE INDEX IF NOT EXISTS entries_by_file ON entries(file_id);
+
+         ALTER TABLE tree_entries RENAME TO tree_entries_text;
+         CREATE TABLE tree_entries (
+             tree_id        BLOB    NOT NULL REFERENCES trees(id),
+             path           BLOB    NOT NULL,
+             file_id        BLOB    REFERENCES files(id),
+             kind           TEXT    NOT NULL,
+             mode           INTEGER NOT NULL,
+             uid            INTEGER,
+             gid            INTEGER,
+             mtime_ns       INTEGER NOT NULL,
+             size           INTEGER NOT NULL,
+             symlink_target TEXT,
+             xattrs         BLOB,
+             gitlink_sha    BLOB,
+             PRIMARY KEY (tree_id, path)
+         );
+         INSERT INTO tree_entries(
+             tree_id, path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+         )
+         SELECT tree_id, CAST(path AS BLOB), file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+         FROM tree_entries_text;
+         DROP TABLE tree_entries_text;
+
+         ALTER TABLE merge_conflicts RENAME TO merge_conflicts_text;
+         CREATE TABLE merge_conflicts (
+             path   BLOB PRIMARY KEY,
+             reason TEXT NOT NULL
+         );
+         INSERT INTO merge_conflicts(path, reason)
+         SELECT CAST(path AS BLOB), reason FROM merge_conflicts_text;
+         DROP TABLE merge_conflicts_text;
+
+         ALTER TABLE merge_entries RENAME TO merge_entries_text;
+         CREATE TABLE merge_entries (
+             path           BLOB NOT NULL,
+             side           INTEGER NOT NULL CHECK (side IN (0, 1, 2)),
+             file_id        BLOB,
+             kind           TEXT NOT NULL,
+             mode           INTEGER NOT NULL,
+             uid            INTEGER,
+             gid            INTEGER,
+             mtime_ns       INTEGER NOT NULL,
+             size           INTEGER NOT NULL,
+             symlink_target TEXT,
+             xattrs         BLOB,
+             gitlink_sha    BLOB,
+             PRIMARY KEY (path, side)
+         );
+         INSERT INTO merge_entries(
+             path, side, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+         )
+         SELECT CAST(path AS BLOB), side, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
+         FROM merge_entries_text;
+         DROP TABLE merge_entries_text;",
+    )?;
+    Ok(())
+}
+
+fn entry_path(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<RawPath> {
+    let bytes: Vec<u8> = row.get(index)?;
+    RawPath::from_bytes(bytes).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(error))
+    })
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -129,6 +254,8 @@ impl Db {
         ensure_column(&conn, "entries", "gitlink_sha", "BLOB")?;
         ensure_column(&conn, "tree_entries", "gitlink_sha", "BLOB")?;
         ensure_column(&conn, "merge_entries", "gitlink_sha", "BLOB")?;
+        // Paths became BLOB in v0.4.0; migrate old TEXT tables in place.
+        migrate_text_paths(&conn)?;
         Ok(Self { conn })
     }
 
@@ -205,7 +332,7 @@ impl Db {
         let rows = statement
             .query_map(params, |row| {
                 Ok(EntryRow {
-                    path: row.get(0)?,
+                    path: entry_path(row, 0)?,
                     file_id: row.get(1)?,
                     kind: row.get(2)?,
                     mode: row.get::<_, i64>(3)? as u32,
@@ -224,12 +351,14 @@ impl Db {
         Ok(rows)
     }
 
-    pub fn entry_file_id(&self, path: &str) -> Result<Option<Hash>> {
+    pub fn entry_file_id(&self, path: &RawPath) -> Result<Option<Hash>> {
         let mut statement = self
             .conn
             .prepare("SELECT file_id FROM entries WHERE path = ?1")?;
         let bytes = statement
-            .query_row(params![path], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .query_row(params![path.as_bytes()], |row| {
+                row.get::<_, Option<Vec<u8>>>(0)
+            })
             .optional()?
             .flatten();
         bytes
@@ -660,24 +789,24 @@ impl Db {
         }))
     }
 
-    pub fn merge_conflicts(&self) -> Result<Vec<(String, String)>> {
+    pub fn merge_conflicts(&self) -> Result<Vec<(RawPath, String)>> {
         let mut statement = self
             .conn
             .prepare("SELECT path, reason FROM merge_conflicts ORDER BY path")?;
         let rows = statement
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((entry_path(row, 0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     /// Side: 0 = merge base, 1 = ours, 2 = theirs.
-    pub fn merge_entry(&self, path: &str, side: u8) -> Result<Option<EntryRow>> {
+    pub fn merge_entry(&self, path: &RawPath, side: u8) -> Result<Option<EntryRow>> {
         let rows = self.query_entries(
             "SELECT path, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
              FROM merge_entries WHERE path = ?1 AND side = ?2",
-            params![path, side as i64],
+            params![path.as_bytes(), side as i64],
         )?;
         Ok(rows.into_iter().next())
     }
@@ -804,7 +933,7 @@ pub fn link_file_chunk(
 
 pub fn upsert_entry(
     conn: &Connection,
-    path: &str,
+    path: &RawPath,
     file_id: Option<&Hash>,
     meta: &FileMeta,
 ) -> Result<()> {
@@ -826,7 +955,7 @@ pub fn upsert_entry(
              gitlink_sha = NULL,
              updated_at = excluded.updated_at",
         params![
-            path,
+            path.as_bytes(),
             file_blob,
             meta.kind.as_str(),
             meta.mode as i64,
@@ -872,7 +1001,7 @@ pub fn insert_tree(conn: &Connection, id: &Hash, entries: &[EntryRow]) -> Result
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &id[..],
-                entry.path,
+                entry.path.as_bytes(),
                 entry.file_id.as_deref(),
                 entry.kind,
                 entry.mode as i64,
@@ -948,8 +1077,11 @@ pub fn upsert_git_tag(conn: &Connection, tag: &GitTagRow) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_entry(conn: &Connection, path: &str) -> Result<()> {
-    conn.execute("DELETE FROM entries WHERE path = ?1", params![path])?;
+pub fn delete_entry(conn: &Connection, path: &RawPath) -> Result<()> {
+    conn.execute(
+        "DELETE FROM entries WHERE path = ?1",
+        params![path.as_bytes()],
+    )?;
     Ok(())
 }
 
@@ -984,23 +1116,28 @@ pub fn insert_merge_state(conn: &Connection, state: &MergeState) -> Result<()> {
     Ok(())
 }
 
-pub fn insert_merge_conflict(conn: &Connection, path: &str, reason: &str) -> Result<()> {
+pub fn insert_merge_conflict(conn: &Connection, path: &RawPath, reason: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO merge_conflicts(path, reason) VALUES (?1, ?2)
          ON CONFLICT(path) DO UPDATE SET reason = excluded.reason",
-        params![path, reason],
+        params![path.as_bytes(), reason],
     )?;
     Ok(())
 }
 
 /// Side: 0 = merge base, 1 = ours, 2 = theirs.
-pub fn insert_merge_entry(conn: &Connection, path: &str, side: u8, entry: &EntryRow) -> Result<()> {
+pub fn insert_merge_entry(
+    conn: &Connection,
+    path: &RawPath,
+    side: u8,
+    entry: &EntryRow,
+) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO merge_entries(
              path, side, file_id, kind, mode, uid, gid, mtime_ns, size, symlink_target, xattrs, gitlink_sha
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
-            path,
+            path.as_bytes(),
             side as i64,
             entry.file_id.as_deref(),
             entry.kind,
@@ -1017,12 +1154,18 @@ pub fn insert_merge_entry(conn: &Connection, path: &str, side: u8, entry: &Entry
     Ok(())
 }
 
-pub fn delete_merge_conflict(conn: &Connection, path: &str) -> Result<usize> {
-    Ok(conn.execute("DELETE FROM merge_conflicts WHERE path = ?1", params![path])?)
+pub fn delete_merge_conflict(conn: &Connection, path: &RawPath) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM merge_conflicts WHERE path = ?1",
+        params![path.as_bytes()],
+    )?)
 }
 
-pub fn delete_merge_entries(conn: &Connection, path: &str) -> Result<()> {
-    conn.execute("DELETE FROM merge_entries WHERE path = ?1", params![path])?;
+pub fn delete_merge_entries(conn: &Connection, path: &RawPath) -> Result<()> {
+    conn.execute(
+        "DELETE FROM merge_entries WHERE path = ?1",
+        params![path.as_bytes()],
+    )?;
     Ok(())
 }
 
@@ -1052,7 +1195,7 @@ pub fn upsert_entry_row(conn: &Connection, entry: &EntryRow) -> Result<()> {
              gitlink_sha = excluded.gitlink_sha,
              updated_at = excluded.updated_at",
         params![
-            entry.path,
+            entry.path.as_bytes(),
             entry.file_id.as_deref(),
             entry.kind,
             entry.mode as i64,
@@ -1067,4 +1210,88 @@ pub fn upsert_entry_row(conn: &Connection, entry: &EntryRow) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::metadata::Kind;
+
+    fn file_meta() -> FileMeta {
+        FileMeta {
+            kind: Kind::File,
+            mode: 0o100644,
+            uid: None,
+            gid: None,
+            mtime_ns: 0,
+            size: 0,
+            symlink_target: None,
+            xattrs: None,
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_text_paths_to_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meta.sqlite3");
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn
+                .execute_batch(
+                    "DROP INDEX IF EXISTS entries_by_file;
+                     ALTER TABLE entries RENAME TO entries_blob;
+                     CREATE TABLE entries (
+                         path TEXT PRIMARY KEY,
+                         file_id BLOB REFERENCES files(id),
+                         kind TEXT NOT NULL,
+                         mode INTEGER NOT NULL,
+                         uid INTEGER,
+                         gid INTEGER,
+                         mtime_ns INTEGER NOT NULL,
+                         size INTEGER NOT NULL,
+                         symlink_target TEXT,
+                         xattrs BLOB,
+                         gitlink_sha BLOB,
+                         updated_at INTEGER NOT NULL
+                     );
+                     INSERT INTO entries SELECT * FROM entries_blob;
+                     DROP TABLE entries_blob;
+                     CREATE INDEX IF NOT EXISTS entries_by_file ON entries(file_id);
+                     INSERT INTO entries(
+                         path, file_id, kind, mode, uid, gid, mtime_ns, size,
+                         symlink_target, xattrs, gitlink_sha, updated_at
+                     ) VALUES ('caf\u{00e9}.txt', NULL, 'file', 33188, NULL, NULL, 0, 3, NULL, NULL, NULL, 0);",
+                )
+                .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        let declaration: String = db
+            .conn
+            .query_row(
+                "SELECT type FROM pragma_table_info('entries') WHERE name = 'path'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(declaration, "BLOB");
+
+        let entries = db.list_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "café.txt");
+        assert_eq!(entries[0].path.as_bytes(), "café.txt".as_bytes());
+    }
+
+    #[test]
+    fn blob_paths_keep_non_utf8_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join("meta.sqlite3")).unwrap();
+        let path = RawPath::from_bytes(b"caf\xe9.txt".to_vec()).unwrap();
+        db.transaction(|conn| upsert_entry(conn, &path, None, &file_meta()))
+            .unwrap();
+
+        let entries = db.list_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path.as_bytes(), b"caf\xe9.txt");
+    }
 }

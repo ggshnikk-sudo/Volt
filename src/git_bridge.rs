@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use crate::error::{Error, Result};
 use crate::git::{from_hex, to_hex, GitRepo, Ident, Sha, TreeEntry};
 use crate::meta::db::EntryRow;
+use crate::path::RawPath;
 
 /// Ref used for the metadata sidecar. The `volt` namespace keeps it separate
 /// from `refs/notes/commits` and other note writers.
@@ -75,7 +76,7 @@ impl BridgeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeEntry {
-    pub path: String,
+    pub path: RawPath,
     pub kind: BridgeKind,
     pub mode: u32,
     pub uid: Option<i64>,
@@ -183,9 +184,8 @@ impl BridgeMetadata {
             let gid = cursor.option_i64()?;
             let mtime_ns = cursor.i64()?;
             let size = cursor.u64()?;
-            let path = std::str::from_utf8(cursor.bytes()?)
-                .map_err(|_| malformed("non-UTF-8 path"))?
-                .to_string();
+            let path = RawPath::from_bytes(cursor.bytes()?.to_vec())
+                .map_err(|_| malformed("invalid path"))?;
             let symlink_target = cursor
                 .option_bytes()?
                 .map(|bytes| {
@@ -343,7 +343,7 @@ impl<'a> NotesWriter<'a> {
             let sha = self.git.write_bytes("blob", bytes)?;
             entries.push(TreeEntry {
                 mode: 0o100644,
-                name: to_hex(commit),
+                name: RawPath::from_text(&to_hex(commit)).unwrap(),
                 sha,
             });
         }
@@ -364,7 +364,7 @@ pub fn read_notes(git: &GitRepo) -> Result<Option<BTreeMap<Sha, BridgeMetadata>>
     };
     let data = git.read_commit(&notes_commit)?;
     let mut blobs = Vec::new();
-    collect_notes(git, &data.tree, "", &mut blobs)?;
+    collect_notes(git, &data.tree, b"", &mut blobs)?;
     let mut notes = BTreeMap::new();
     for (commit, blob) in blobs {
         let bytes = git.read_blob_bytes(&blob)?;
@@ -379,15 +379,12 @@ pub fn read_notes(git: &GitRepo) -> Result<Option<BTreeMap<Sha, BridgeMetadata>>
 fn collect_notes(
     git: &GitRepo,
     tree: &Sha,
-    prefix: &str,
+    prefix: &[u8],
     output: &mut Vec<(Sha, Sha)>,
 ) -> Result<()> {
     for entry in git.read_tree(tree)? {
-        let name = if prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{prefix}{}", entry.name)
-        };
+        let mut name = prefix.to_vec();
+        name.extend_from_slice(entry.name.as_bytes());
         if entry.is_tree() {
             collect_notes(git, &entry.sha, &name, output)?;
             continue;
@@ -397,7 +394,8 @@ fn collect_notes(
         if name.len() != 40 {
             continue;
         }
-        let commit = from_hex(&name)?;
+        let name = std::str::from_utf8(&name).map_err(|_| malformed("non-UTF-8 note name"))?;
+        let commit = from_hex(name)?;
         output.push((commit, entry.sha));
     }
     Ok(())
@@ -411,7 +409,7 @@ mod tests {
         BridgeMetadata {
             entries: vec![
                 BridgeEntry {
-                    path: "dir".to_string(),
+                    path: RawPath::from_text("dir").unwrap(),
                     kind: BridgeKind::Dir,
                     mode: 0o040755,
                     uid: Some(1000),
@@ -422,7 +420,7 @@ mod tests {
                     xattrs: None,
                 },
                 BridgeEntry {
-                    path: "dir/file.bin".to_string(),
+                    path: RawPath::from_text("dir/file.bin").unwrap(),
                     kind: BridgeKind::File,
                     mode: 0o100640,
                     uid: None,
@@ -433,7 +431,7 @@ mod tests {
                     xattrs: Some(b"volt-xattrs-v1\0data".to_vec()),
                 },
                 BridgeEntry {
-                    path: "link".to_string(),
+                    path: RawPath::from_text("link").unwrap(),
                     kind: BridgeKind::Symlink,
                     mode: 0o120777,
                     uid: None,
@@ -468,7 +466,7 @@ mod tests {
     #[test]
     fn rows_roundtrip_through_the_wire_format() {
         let rows = vec![EntryRow {
-            path: "nested/file".to_string(),
+            path: RawPath::from_text("nested/file").unwrap(),
             file_id: Some(vec![7; 32]),
             kind: "file".to_string(),
             mode: 0o100755,
@@ -493,7 +491,7 @@ mod tests {
         let git = GitRepo::init(dir.path(), "main").unwrap();
         let commit = [9u8; 20];
         let rows = vec![EntryRow {
-            path: "a".to_string(),
+            path: RawPath::from_text("a").unwrap(),
             file_id: None,
             kind: "dir".to_string(),
             mode: 0o040755,

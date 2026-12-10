@@ -18,6 +18,7 @@ use flate2::Compression;
 use tempfile::NamedTempFile;
 
 use crate::error::{Error, Result};
+use crate::path::RawPath;
 
 pub type Sha = [u8; 20];
 
@@ -220,7 +221,7 @@ pub struct GitTagData {
 pub struct TreeEntry {
     /// Git mode as written in the tree object (100644, 100755, 120000, 40000).
     pub mode: u32,
-    pub name: String,
+    pub name: RawPath,
     pub sha: Sha,
 }
 
@@ -355,13 +356,6 @@ impl GitRepo {
         sorted.sort_by_key(tree_key);
         let mut bytes = Vec::with_capacity(sorted.len() * 64);
         for entry in &sorted {
-            if entry.name.is_empty()
-                || entry.name.contains('/')
-                || entry.name == "."
-                || entry.name == ".."
-            {
-                return Err(bad(format!("invalid tree entry name {}", entry.name)));
-            }
             let mode = match entry.mode {
                 0o40000 | 0o100644 | 0o100755 | 0o120000 | 0o160000 => entry.mode,
                 other => return Err(bad(format!("unsupported Git tree mode {other:o}"))),
@@ -784,8 +778,8 @@ impl GitRepo {
                     return Err(bad("truncated Git tree entry name"));
                 }
                 name.pop();
-                let name = String::from_utf8(name)
-                    .map_err(|_| bad("non-UTF-8 Git tree entry name in lossy bridge"))?;
+                let name = RawPath::from_bytes(name)
+                    .map_err(|_| bad("invalid Git tree entry name"))?;
                 let mut sha = [0u8; 20];
                 limited.read_exact(&mut sha)?;
                 entries.push(TreeEntry { mode, name, sha });
@@ -893,7 +887,7 @@ mod tests {
         let tree = repo
             .write_tree(&[TreeEntry {
                 mode: 0o100644,
-                name: "file.txt".to_string(),
+                name: RawPath::from_text("file.txt").unwrap(),
                 sha: blob,
             }])
             .unwrap();
@@ -926,7 +920,7 @@ mod tests {
         let tree = repo
             .write_tree(&[TreeEntry {
                 mode: 0o100644,
-                name: "file.txt".to_string(),
+                name: RawPath::from_text("file.txt").unwrap(),
                 sha: blob,
             }])
             .unwrap();
