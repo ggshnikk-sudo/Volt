@@ -57,7 +57,10 @@ had settings). Desktop releases are published as regular releases with
 
 | Asset | Size | SHA256 |
 | --- | --- | --- |
-| `Volt Desktop_0.2.0_x64-setup.exe` | 3.1 MiB | `3ab0a694b9c36e809680b2c23e4691f66c10df31692c552e0b8cd6fa4a16f63d` |
+| `volt-desktop_0.2.0_x64-setup.exe` | 3.1 MiB | `506bc16654d3230050c75e2ac0553f064e5a1ab73445d44e0bfdb9c055d07393` |
+| `volt-desktop_0.2.0_x64.msi` | 4.3 MiB | `40442e5b5c505dde9846f708b50b661024c47f32e9ac55d8e4425233e8048e75` |
+| `volt-desktop_0.2.0_amd64.deb` | 5.2 MiB | `79e129b426818ae99c61f5f3d7272df019f5c3fb4a4b8d6a6e42328655325c58` |
+| `volt-desktop_0.2.0_x86_64.AppImage` | 84.6 MiB | `1001685a4afb1f19e56fe2c9659023648b2edacef0b5a4891b2711a6c79efc0e` |
 
 `.github/workflows/desktop-release.yml` builds the Windows MSI and the Linux
 `.deb`/AppImage alongside the NSIS installer on a `desktop-v*` tag. The version
