@@ -922,6 +922,30 @@ impl Repo {
         }
     }
 
+    /// The commit HEAD points at, or `None` before the first commit.
+    pub fn head_commit(&self) -> Result<Option<Hash>> {
+        self.db.ref_get(&self.head_ref()?)
+    }
+
+    /// Entries stored for a commit tree, or the current index when `commit` is `None`.
+    ///
+    /// This is the read side GUI clients need: a commit's tree stays readable after
+    /// the files were deleted from the worktree.
+    pub fn entries_at(&self, commit: Option<&Hash>) -> Result<Vec<EntryRow>> {
+        match commit {
+            Some(id) => {
+                let row = self.db.commit(id)?;
+                self.db.tree_entries(&row.tree_id)
+            }
+            None => self.db.list_entries(),
+        }
+    }
+
+    /// Raw bytes for a tracked entry, including entries read from history.
+    pub fn read_entry(&self, entry: &EntryRow) -> Result<Vec<u8>> {
+        self.read_file(entry)
+    }
+
     /// Freeze the current index into an immutable tree and point HEAD at the new commit.
     pub fn commit(&mut self, message: &str) -> Result<CommitSummary> {
         if self.db.merge_state()?.is_some() {
@@ -3566,5 +3590,30 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name.as_bytes(), b"caf\xe9.txt");
         assert_eq!(entries[0].mode, 0o120000);
+    }
+
+    #[test]
+    fn history_reads_survive_deleted_worktree_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let mut repo = Repo::init(&root).unwrap();
+        fs::write(root.join("notes.txt"), b"first version").unwrap();
+        repo.add(&[PathBuf::from("notes.txt")]).unwrap();
+        repo.commit("first").unwrap();
+
+        let head = repo.head_commit().unwrap().unwrap();
+        let indexed = repo.entries_at(None).unwrap();
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(repo.read_entry(&indexed[0]).unwrap(), b"first version");
+
+        fs::remove_file(root.join("notes.txt")).unwrap();
+        repo.add_all().unwrap();
+        repo.commit("drop notes").unwrap();
+        assert!(repo.entries_at(None).unwrap().is_empty());
+
+        let historical = repo.entries_at(Some(&head)).unwrap();
+        assert_eq!(historical.len(), 1);
+        assert_eq!(historical[0].path.display(), "notes.txt");
+        assert_eq!(repo.read_entry(&historical[0]).unwrap(), b"first version");
     }
 }
