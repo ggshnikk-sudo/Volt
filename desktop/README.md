@@ -5,15 +5,20 @@ Desktop client for [Volt](../../README.md), built on Tauri 2, React and the shar
 
 ## What it does now
 
-- Reads and writes its own settings file at `~/.voltconfig/desktop.toml`.
-- Exposes the shared global config (language, theme, sounds, progress) through a
-  native IPC bridge, so the terminal client and the desktop client never touch
-  each other's config.
-- Shows the runtime config path, platform and version, and can reveal the config
-  file in the system file manager.
+- Opens or creates a Volt repository and shows the branch, HEAD and clean state.
+- Changes view: staged, unstaged, untracked and conflicted paths, stage-all, commit
+  with a message, and a merge banner with keep-ours/keep-theirs, continue and abort.
+- History view: every commit with its file list; any file opens from the commit tree
+  even after it was deleted from disk.
+- Branches and tags: create, check out, delete, merge, annotated or lightweight tags.
+- Files view: browse the committed tree at HEAD or the current index, filter by path,
+  open text previews, open the file on disk or reveal it in the file manager.
+- Settings: language, theme, sounds and progress, stored in `~/.voltconfig/desktop.toml`
+  next to the terminal client's own config.
 
-Repository operations are the next milestone: the GUI will call the same core
-engine as the CLI instead of shelling out to `volt`.
+The GUI calls the `volt` core library directly and never shells out to `volt.exe`.
+Previews read blobs from the chunk store, so history stays readable after files are
+removed from the working tree.
 
 ## Development
 
@@ -46,23 +51,21 @@ under `desktop-v*` tags:
 - `volt-desktop_<version>_amd64.deb` — Debian package
 - `volt-desktop_<version>_x86_64.AppImage` — portable Linux AppImage
 
-The first build, [desktop-v0.1.0](https://github.com/ggshnikk-sudo/Volt/releases/tag/desktop-v0.1.0),
-is published as a prerelease so the terminal `v1.0.0` stays the latest stable release:
+`0.2.0` is the first full desktop client release (the `desktop-v0.1.0` build only
+had settings). Desktop releases are published as regular releases with
+`make_latest: false`, so the terminal `v1.0.0` keeps the GitHub "Latest" badge.
 
 | Asset | Size | SHA256 |
 | --- | --- | --- |
-| `volt-desktop_0.1.0_x64-setup.exe` | 1.5 MiB | `994b77db5356a00ced5b1b10d4393b1ea373666d3708af4297f176ec406478e4` |
-| `volt-desktop_0.1.0_x64.msi` | 2.2 MiB | `a6c50aec8d1b8d92f8ebd5be042b0cb7da3d994d1507013553bdc7a635fc8a13` |
-| `volt-desktop_0.1.0_amd64.deb` | 3.7 MiB | `e5b432a5f0707bcb6a26078b2ac637fc10a03aedf9d1c2a9ee581c46907ce32b` |
-| `volt-desktop_0.1.0_x86_64.AppImage` | 83.2 MiB | `f8a7b311a4bc42d012477fae18b76aa94ebed2973d15028291b4c399971016e1` |
+| `Volt Desktop_0.2.0_x64-setup.exe` | 3.1 MiB | `3ab0a694b9c36e809680b2c23e4691f66c10df31692c552e0b8cd6fa4a16f63d` |
 
-`.github/workflows/desktop-release.yml` builds Windows and Linux bundles on a
-`desktop-v*` tag and publishes them as a prerelease. The version comes from
-`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`; bump all
-three before tagging:
+`.github/workflows/desktop-release.yml` builds the Windows MSI and the Linux
+`.deb`/AppImage alongside the NSIS installer on a `desktop-v*` tag. The version
+comes from `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
+`package.json`; bump all three before tagging:
 
 ```sh
-volt tag desktop-v0.1.0 -a -m "Volt Desktop 0.1.0"
+volt tag desktop-v0.2.0 -a -m "Volt Desktop 0.2.0"
 volt git push <URL> --source desktop --branch desktop --email <you>
 ```
 

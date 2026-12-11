@@ -122,16 +122,22 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Volt Desktop ${{ steps.version.outputs.version }} (preview)
-          prerelease: true
+          name: Volt Desktop ${{ steps.version.outputs.version }}
+          prerelease: false
+          make_latest: "false"
           body: |
-            Desktop client preview for Volt.
+            Full desktop client for Volt, built on the shared Volt core 1.0.0.
 
-            This build bundles the shared Volt core 1.0.0. The GUI currently covers the
-            settings surface: language, theme, sounds and progress preferences stored in
-            `~/.voltconfig/desktop.toml`, plus revealing that file in the system file
-            manager. Repository operations (status, staging, commits, history, branches,
-            Git bridge) are the next milestone and already work in the terminal client.
+            - Changes: staged, unstaged, untracked and conflicted paths, stage-all,
+              commit, and merge handling with keep-ours/keep-theirs, continue, abort.
+            - History: commits with file lists; files open from the commit tree even
+              after they were deleted from disk.
+            - Branches and tags: create, check out, delete, merge, annotated tags.
+            - Files: browse HEAD or the index, filter, preview, open or reveal on disk.
+            - Settings: language, theme, sounds and progress in
+              `~/.voltconfig/desktop.toml`.
+
+            The GUI calls the core library directly; it does not invoke `volt.exe`.
 
             Assets:
             - `volt-desktop_${{ steps.version.outputs.version }}_x64-setup.exe` — Windows NSIS installer
