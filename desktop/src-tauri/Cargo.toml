@@ -1,6 +1,6 @@
 [package]
 name = "volt-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Desktop client for Volt version control"
 authors = ["Volt contributors"]
 edition = "2024"
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 volt = { path = "../.." }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
