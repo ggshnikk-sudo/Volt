@@ -927,6 +927,11 @@ impl Repo {
         self.db.ref_get(&self.head_ref()?)
     }
 
+    /// True while a merge is in progress, even after every conflict is resolved.
+    pub fn merge_in_progress(&self) -> Result<bool> {
+        Ok(self.db.merge_state()?.is_some())
+    }
+
     /// Entries stored for a commit tree, or the current index when `commit` is `None`.
     ///
     /// This is the read side GUI clients need: a commit's tree stays readable after
@@ -3615,5 +3620,37 @@ mod tests {
         assert_eq!(historical.len(), 1);
         assert_eq!(historical[0].path.display(), "notes.txt");
         assert_eq!(repo.read_entry(&historical[0]).unwrap(), b"first version");
+    }
+
+    #[test]
+    fn merge_stays_in_progress_after_conflicts_are_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let mut repo = Repo::init(&root).unwrap();
+        fs::write(root.join("conflict.txt"), b"base").unwrap();
+        repo.add(&[PathBuf::from("conflict.txt")]).unwrap();
+        repo.commit("base").unwrap();
+        assert!(!repo.merge_in_progress().unwrap());
+
+        repo.create_branch("other").unwrap();
+        repo.checkout("other").unwrap();
+        fs::write(root.join("conflict.txt"), b"theirs").unwrap();
+        repo.add(&[PathBuf::from("conflict.txt")]).unwrap();
+        repo.commit("theirs").unwrap();
+        repo.checkout("main").unwrap();
+        fs::write(root.join("conflict.txt"), b"ours").unwrap();
+        repo.add(&[PathBuf::from("conflict.txt")]).unwrap();
+        repo.commit("ours").unwrap();
+
+        let summary = repo.merge("other", None).unwrap();
+        assert!(!summary.conflicts.is_empty());
+        assert!(repo.merge_in_progress().unwrap());
+
+        repo.resolve_all(ResolveSide::Ours).unwrap();
+        assert!(repo.merge_in_progress().unwrap());
+
+        repo.merge_continue(None).unwrap();
+        assert!(!repo.merge_in_progress().unwrap());
+        assert_eq!(fs::read(root.join("conflict.txt")).unwrap(), b"ours");
     }
 }
